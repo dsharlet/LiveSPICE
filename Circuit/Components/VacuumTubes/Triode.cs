@@ -160,10 +160,10 @@ namespace Circuit
                     ik = -(ip + ig);
                     break;
                 case TriodeModel.DempwolfZolzer:
-                    Expression exg = Cg * Vgk;
-                    ig = Call.If(exg > -50, Gg * Binary.Power(Ln1Exp(exg) / Cg, Xi), 0) + Ig0;
-                    Expression exk = C * ((Vpk / Mu) + Vgk);
-                    ik = Call.If(exk > -50, -G * Binary.Power(Ln1Exp(exk) / C, Gamma), 0);
+                    var igFn = GetDempwolfGridLut(Gg, Cg, Xi, (double)Ig0);
+                    var ikFn = GetDempwolfCathodeLut(G, C, Gamma);
+                    ig = Call.New(igFn, Vgk);
+                    ik = Call.New(ikFn, (Vpk / Mu) + Vgk);
                     ip = -(ik + ig);
                     break;
                 default:
@@ -205,6 +205,79 @@ namespace Circuit
         private static Expression Ln1Exp(Expression x)
         {
             return Call.If(x > 50, x, Call.Ln(1 + Call.Exp(x)));
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>> lutCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>>();
+
+        private static HermiteLutFunction GetOrBuildLut(string key, Func<HermiteLutFunction> factory)
+        {
+            if (lutCache.TryGetValue(key, out var weak) && weak.TryGetTarget(out var existing))
+                return existing;
+
+            var created = factory();
+            lutCache[key] = new WeakReference<HermiteLutFunction>(created);
+
+            if (lutCache.Count > 64)
+            {
+                foreach (var kv in lutCache)
+                {
+                    if (!kv.Value.TryGetTarget(out _))
+                        lutCache.TryRemove(kv.Key, out _);
+                }
+            }
+            return created;
+        }
+
+        private static double Softplus(double x) => x > 50.0 ? x : (x < -50.0 ? 0.0 : Math.Log(1.0 + Math.Exp(x)));
+        private static double Sigmoid(double x) => x > 50.0 ? 1.0 : (x < -50.0 ? 0.0 : 1.0 / (1.0 + Math.Exp(-x)));
+
+        private static HermiteLutFunction GetDempwolfGridLut(double gg, double cg, double xi, double ig0)
+        {
+            string key = $"dz_ig_{gg:R}_{cg:R}_{xi:R}_{ig0:R}";
+            return GetOrBuildLut(key, () =>
+            {
+                double xMin = -50.0 / cg;
+                double xMax = 20.0;
+                Func<double, double> val = v =>
+                {
+                    double ex = cg * v;
+                    if (ex <= -50.0) return ig0;
+                    return gg * Math.Pow(Softplus(ex) / cg, xi) + ig0;
+                };
+                Func<double, double> deriv = v =>
+                {
+                    double ex = cg * v;
+                    if (ex <= -50.0) return 0.0;
+                    double sp = Softplus(ex) / cg;
+                    return gg * xi * Math.Pow(sp, xi - 1.0) * Sigmoid(ex);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(xMin, xMax, 2048, val, deriv, ig0, 0.0));
+            });
+        }
+
+        private static HermiteLutFunction GetDempwolfCathodeLut(double g, double c, double gamma)
+        {
+            string key = $"dz_ik_{g:R}_{c:R}_{gamma:R}";
+            return GetOrBuildLut(key, () =>
+            {
+                double xMin = -50.0 / c;
+                double xMax = 40.0;
+                Func<double, double> val = z =>
+                {
+                    double ex = c * z;
+                    if (ex <= -50.0) return 0.0;
+                    return -g * Math.Pow(Softplus(ex) / c, gamma);
+                };
+                Func<double, double> deriv = z =>
+                {
+                    double ex = c * z;
+                    if (ex <= -50.0) return 0.0;
+                    double sp = Softplus(ex) / c;
+                    return -g * gamma * Math.Pow(sp, gamma - 1.0) * Sigmoid(ex);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(xMin, xMax, 2048, val, deriv, 0.0, 0.0));
+            });
         }
     }
 

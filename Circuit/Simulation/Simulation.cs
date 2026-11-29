@@ -568,6 +568,82 @@ namespace Circuit
             int M = eqs.Length;
             int N = deltas.Length;
 
+            if (M == 1 && N == 1)
+            {
+                LinqExpr a00 = code.Compile(eqs[0][deltas[0]]);
+                LinqExpr b0 = code.Compile(eqs[0][1]);
+                code.DeclInit(deltas[0], LinqExpr.Condition(
+                    LinqExpr.NotEqual(a00, LinqExpr.Constant(0.0)),
+                    LinqExpr.Divide(LinqExpr.Negate(b0), a00),
+                    LinqExpr.Constant(0.0)));
+                return;
+            }
+
+            if (M == 2 && N == 2)
+            {
+                LinqExpr a00 = code.Compile(eqs[0][deltas[0]]);
+                LinqExpr a01 = code.Compile(eqs[0][deltas[1]]);
+                LinqExpr b0 = code.Compile(eqs[0][1]);
+                LinqExpr a10 = code.Compile(eqs[1][deltas[0]]);
+                LinqExpr a11 = code.Compile(eqs[1][deltas[1]]);
+                LinqExpr b1 = code.Compile(eqs[1][1]);
+
+                LinqExpr det = code.ReDeclInit<double>("det2",
+                    LinqExpr.Subtract(LinqExpr.Multiply(a00, a11), LinqExpr.Multiply(a01, a10)));
+                LinqExpr invDet = code.ReDeclInit<double>("invDet2",
+                    LinqExpr.Condition(
+                        LinqExpr.NotEqual(det, LinqExpr.Constant(0.0)),
+                        LinqExpr.Divide(LinqExpr.Constant(-1.0), det),
+                        LinqExpr.Constant(0.0)));
+                code.DeclInit(deltas[0], LinqExpr.Multiply(
+                    LinqExpr.Subtract(LinqExpr.Multiply(a11, b0), LinqExpr.Multiply(a01, b1)), invDet));
+                code.DeclInit(deltas[1], LinqExpr.Multiply(
+                    LinqExpr.Subtract(LinqExpr.Multiply(a00, b1), LinqExpr.Multiply(a10, b0)), invDet));
+                return;
+            }
+
+            if (M == 3 && N == 3)
+            {
+                LinqExpr a00 = code.Compile(eqs[0][deltas[0]]);
+                LinqExpr a01 = code.Compile(eqs[0][deltas[1]]);
+                LinqExpr a02 = code.Compile(eqs[0][deltas[2]]);
+                LinqExpr b0 = code.Compile(eqs[0][1]);
+                LinqExpr a10 = code.Compile(eqs[1][deltas[0]]);
+                LinqExpr a11 = code.Compile(eqs[1][deltas[1]]);
+                LinqExpr a12 = code.Compile(eqs[1][deltas[2]]);
+                LinqExpr b1 = code.Compile(eqs[1][1]);
+                LinqExpr a20 = code.Compile(eqs[2][deltas[0]]);
+                LinqExpr a21 = code.Compile(eqs[2][deltas[1]]);
+                LinqExpr a22 = code.Compile(eqs[2][deltas[2]]);
+                LinqExpr b2 = code.Compile(eqs[2][1]);
+
+                LinqExpr c00 = code.ReDeclInit<double>("c00", LinqExpr.Subtract(LinqExpr.Multiply(a11, a22), LinqExpr.Multiply(a12, a21)));
+                LinqExpr c01 = code.ReDeclInit<double>("c01", LinqExpr.Subtract(LinqExpr.Multiply(a12, a20), LinqExpr.Multiply(a10, a22)));
+                LinqExpr c02 = code.ReDeclInit<double>("c02", LinqExpr.Subtract(LinqExpr.Multiply(a10, a21), LinqExpr.Multiply(a11, a20)));
+                LinqExpr det = code.ReDeclInit<double>("det3",
+                    LinqExpr.Add(LinqExpr.Add(LinqExpr.Multiply(a00, c00), LinqExpr.Multiply(a01, c01)), LinqExpr.Multiply(a02, c02)));
+                LinqExpr invDet = code.ReDeclInit<double>("invDet3",
+                    LinqExpr.Condition(
+                        LinqExpr.NotEqual(det, LinqExpr.Constant(0.0)),
+                        LinqExpr.Divide(LinqExpr.Constant(-1.0), det),
+                        LinqExpr.Constant(0.0)));
+
+                LinqExpr c10 = LinqExpr.Subtract(LinqExpr.Multiply(a02, a21), LinqExpr.Multiply(a01, a22));
+                LinqExpr c11 = LinqExpr.Subtract(LinqExpr.Multiply(a00, a22), LinqExpr.Multiply(a02, a20));
+                LinqExpr c12 = LinqExpr.Subtract(LinqExpr.Multiply(a01, a20), LinqExpr.Multiply(a00, a21));
+                LinqExpr c20 = LinqExpr.Subtract(LinqExpr.Multiply(a01, a12), LinqExpr.Multiply(a02, a11));
+                LinqExpr c21 = LinqExpr.Subtract(LinqExpr.Multiply(a02, a10), LinqExpr.Multiply(a00, a12));
+                LinqExpr c22 = LinqExpr.Subtract(LinqExpr.Multiply(a00, a11), LinqExpr.Multiply(a01, a10));
+
+                code.DeclInit(deltas[0], LinqExpr.Multiply(
+                    LinqExpr.Add(LinqExpr.Add(LinqExpr.Multiply(c00, b0), LinqExpr.Multiply(c10, b1)), LinqExpr.Multiply(c20, b2)), invDet));
+                code.DeclInit(deltas[1], LinqExpr.Multiply(
+                    LinqExpr.Add(LinqExpr.Add(LinqExpr.Multiply(c01, b0), LinqExpr.Multiply(c11, b1)), LinqExpr.Multiply(c21, b2)), invDet));
+                code.DeclInit(deltas[2], LinqExpr.Multiply(
+                    LinqExpr.Add(LinqExpr.Add(LinqExpr.Multiply(c02, b0), LinqExpr.Multiply(c12, b1)), LinqExpr.Multiply(c22, b2)), invDet));
+                return;
+            }
+
             // Initialize the matrix.
             for (int i = 0; i < M; ++i)
             {
