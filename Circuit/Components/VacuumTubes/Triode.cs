@@ -145,8 +145,9 @@ namespace Circuit
                     ik = -(ip + ig);
                     break;
                 case TriodeModel.Koren:
-                    Expression E1 = Ln1Exp(Kp * (1.0 / Mu + Vgk * Binary.Power(Kvb + Vpk * Vpk, -0.5))) * Vpk / Kp;
-                    ip = Mna.AddUnknownEqualTo(Call.If(E1 > 0, 2d * (E1 ^ Ex) / Kg, 0));
+                    Expression w = Kp * (1.0 / Mu + Vgk * Binary.Power(Kvb + Vpk * Vpk, -0.5));
+                    var spFn = GetKorenSoftplusPowLut(Ex);
+                    ip = Mna.AddUnknownEqualTo(Call.If(Vpk > 0, (2d / Kg) * Binary.Power(Vpk / Kp, Ex) * Call.New(spFn, w), 0));
 
                     var vg = (Real)Vg;
                     var knee = (Real)Kn;
@@ -210,7 +211,7 @@ namespace Circuit
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>> lutCache =
             new System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>>();
 
-        private static HermiteLutFunction GetOrBuildLut(string key, Func<HermiteLutFunction> factory)
+        internal static HermiteLutFunction GetOrBuildLut(string key, Func<HermiteLutFunction> factory)
         {
             if (lutCache.TryGetValue(key, out var weak) && weak.TryGetTarget(out var existing))
                 return existing;
@@ -229,8 +230,27 @@ namespace Circuit
             return created;
         }
 
-        private static double Softplus(double x) => x > 50.0 ? x : (x < -50.0 ? 0.0 : Math.Log(1.0 + Math.Exp(x)));
-        private static double Sigmoid(double x) => x > 50.0 ? 1.0 : (x < -50.0 ? 0.0 : 1.0 / (1.0 + Math.Exp(-x)));
+        internal static double Softplus(double x) => x > 50.0 ? x : (x < -50.0 ? 0.0 : Math.Log(1.0 + Math.Exp(x)));
+        internal static double Sigmoid(double x) => x > 50.0 ? 1.0 : (x < -50.0 ? 0.0 : 1.0 / (1.0 + Math.Exp(-x)));
+
+        internal static HermiteLutFunction GetKorenSoftplusPowLut(double ex)
+        {
+            string key = $"koren_sp_{ex:R}";
+            return GetOrBuildLut(key, () =>
+            {
+                Func<double, double> val = w =>
+                {
+                    if (w <= -50.0) return 0.0;
+                    return Math.Pow(Softplus(w), ex);
+                };
+                Func<double, double> deriv = w =>
+                {
+                    if (w <= -50.0) return 0.0;
+                    return ex * Math.Pow(Softplus(w), ex - 1.0) * Sigmoid(w);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(-50.0, 150.0, 2048, val, deriv, 0.0, 0.0));
+            });
+        }
 
         private static HermiteLutFunction GetDempwolfGridLut(double gg, double cg, double xi, double ig0)
         {
