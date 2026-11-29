@@ -387,6 +387,8 @@ namespace Circuit
             for (int j = 0; j < M; ++j)
                 jxf[j] = new double[Vector.IsHardwareAccelerated ? N + Vector<double>.Count - 1 : N];
             LinqExpr JxF = LinqExpr.Constant(jxf);
+            LinqExpr piv = LinqExpr.Constant(new int[M]);
+            LinqExpr rhs = LinqExpr.Constant(new double[M]);
 
             // for (int n = 0; n < SampleCount; ++n)
             ParamExpr n = code.Decl<int>("n");
@@ -461,14 +463,21 @@ namespace Circuit
 
                                 // int it = iterations
                                 LinqExpr it = code.ReDeclInit<int>("it", Iterations);
+                                LinearCombination[] sEqs = S.Equations.ToArray();
+                                Expression[] sDeltas = S.UnknownDeltas.ToArray();
+                                bool useShamanskii = !sparseSystems.ContainsKey(S) && sEqs.Length == sDeltas.Length && sDeltas.Length >= 4;
+                                LinqExpr reuse = useShamanskii ? code.ReDeclInit<bool>("reuse", false) : null;
+
                                 // do { ... --it } while(it > 0)
                                 code.DoWhile((Break) =>
                                 {
                                     // Solve the un-solved system.
                                     if (sparseSystems.TryGetValue(S, out SparseSystem sparse))
                                         SolveSparse(code, JxF, S.Equations, S.UnknownDeltas, sparse);
+                                    else if (useShamanskii)
+                                        SolveShamanskii(code, JxF, piv, rhs, reuse, sEqs, sDeltas);
                                     else
-                                        Solve(code, JxF, S.Equations, S.UnknownDeltas);
+                                        Solve(code, JxF, sEqs, sDeltas);
 
                                     // Compile the pre-solved solutions.
                                     if (S.KnownDeltas != null)
@@ -481,9 +490,14 @@ namespace Circuit
                                     {
                                         LinqExpr v = code[i];
                                         LinqExpr dv = code[NewtonIteration.Delta(i)];
+                                        LinqExpr absV = code.ReDeclInit<double>("absV", Abs(v));
+                                        LinqExpr absDv = code.ReDeclInit<double>("absDv", Abs(dv));
 
                                         // done &= (|dv| < |v|*epsilon)
-                                        code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(Abs(dv), MultiplyAdd(Abs(v), LinqExpr.Constant(1e-4), LinqExpr.Constant(1e-6)))));
+                                        code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(absDv, MultiplyAdd(absV, LinqExpr.Constant(1e-4), LinqExpr.Constant(1e-6)))));
+                                        // Only reuse the Jacobian on the next step if this step stayed in the local basin.
+                                        if (useShamanskii)
+                                            code.Add(LinqExpr.AndAssign(reuse, LinqExpr.LessThan(absDv, MultiplyAdd(absV, LinqExpr.Constant(0.05), LinqExpr.Constant(0.05)))));
                                         // v += dv
                                         code.Add(LinqExpr.AddAssign(v, dv));
                                     }
@@ -557,6 +571,193 @@ namespace Circuit
 
             var lambda = code.Build<Action<int, double, double[][], double[][]>>();
             return lambda.Compile();
+        }
+
+        // Shamanskii-2 Newton solve for square systems (N >= 4):
+        // Odd iterations evaluate J + b and factor LU; even iterations evaluate only b and back-solve.
+        private static void SolveShamanskii(
+            CodeGen code,
+            LinqExpr LU,
+            LinqExpr piv,
+            LinqExpr rhs,
+            LinqExpr reuse,
+            LinearCombination[] eqs,
+            Expression[] deltas)
+        {
+            int N = deltas.Length;
+
+            code.SyncPoint();
+            code.If(reuse,
+                () =>
+                {
+                    code.SyncPoint();
+                    for (int i = 0; i < N; ++i)
+                        code.Add(LinqExpr.Assign(
+                            LinqExpr.ArrayAccess(rhs, LinqExpr.Constant(i)),
+                            code.Compile(eqs[i][1])));
+                    code.Add(LinqExpr.Call(
+                        GetMethod<Simulation>(nameof(BackSolve), LU.Type, piv.Type, rhs.Type, typeof(int)),
+                        LU, piv, rhs, LinqExpr.Constant(N)));
+                    code.Add(LinqExpr.Assign(reuse, LinqExpr.Constant(false)));
+                    code.SyncPoint();
+                },
+                () =>
+                {
+                    code.SyncPoint();
+                    for (int i = 0; i < N; ++i)
+                    {
+                        LinqExpr LUi = code.ReDeclInit<double[]>("LUi", LinqExpr.ArrayAccess(LU, LinqExpr.Constant(i)));
+                        for (int x = 0; x < N; ++x)
+                            code.Add(LinqExpr.Assign(
+                                LinqExpr.ArrayAccess(LUi, LinqExpr.Constant(x)),
+                                code.Compile(eqs[i][deltas[x]])));
+                        code.Add(LinqExpr.Assign(
+                            LinqExpr.ArrayAccess(rhs, LinqExpr.Constant(i)),
+                            code.Compile(eqs[i][1])));
+                    }
+                    code.Add(LinqExpr.Call(
+                        GetMethod<Simulation>(Vector.IsHardwareAccelerated ? nameof(FactorAndSolveVector) : nameof(FactorAndSolve), LU.Type, piv.Type, rhs.Type, typeof(int)),
+                        LU, piv, rhs, LinqExpr.Constant(N)));
+                    code.Add(LinqExpr.Assign(reuse, LinqExpr.Constant(true)));
+                    code.SyncPoint();
+                });
+
+            for (int j = 0; j < N; ++j)
+                code.DeclInit(deltas[j], LinqExpr.Negate(LinqExpr.ArrayAccess(rhs, LinqExpr.Constant(j))));
+        }
+
+        private static void FactorAndSolve(double[][] LU, int[] piv, double[] b, int N)
+        {
+            for (int j = 0; j < N; ++j)
+            {
+                int pi = j;
+                double max = Math.Abs(LU[j][j]);
+                for (int i = j + 1; i < N; ++i)
+                {
+                    double v = Math.Abs(LU[i][j]);
+                    if (v > max) { pi = i; max = v; }
+                }
+                piv[j] = pi;
+                if (pi != j)
+                {
+                    var tmp = LU[pi]; LU[pi] = LU[j]; LU[j] = tmp;
+                    double tb = b[pi]; b[pi] = b[j]; b[j] = tb;
+                }
+                double[] LUj = LU[j];
+                double p = LUj[j];
+                if (p == 0.0) continue;
+                double invP = 1.0 / p;
+                double bj = b[j];
+                for (int i = j + 1; i < N; ++i)
+                {
+                    double[] LUi = LU[i];
+                    double aij = LUi[j];
+                    if (aij == 0.0) continue;
+                    double s = aij * invP;
+                    LUi[j] = s;
+                    for (int k = j + 1; k < N; ++k)
+                        LUi[k] -= LUj[k] * s;
+                    b[i] -= bj * s;
+                }
+            }
+            for (int c = N - 1; c >= 0; --c)
+            {
+                double p = LU[c][c];
+                if (p == 0.0) continue;
+                double xc = b[c] / p;
+                b[c] = xc;
+                if (xc != 0.0)
+                {
+                    for (int r = 0; r < c; ++r)
+                        b[r] -= LU[r][c] * xc;
+                }
+            }
+        }
+
+        private static void FactorAndSolveVector(double[][] LU, int[] piv, double[] b, int N)
+        {
+            int vectorLength = Vector<double>.Count;
+            for (int j = 0; j < N; ++j)
+            {
+                int pi = j;
+                double max = Math.Abs(LU[j][j]);
+                for (int i = j + 1; i < N; ++i)
+                {
+                    double v = Math.Abs(LU[i][j]);
+                    if (v > max) { pi = i; max = v; }
+                }
+                piv[j] = pi;
+                if (pi != j)
+                {
+                    var tmp = LU[pi]; LU[pi] = LU[j]; LU[j] = tmp;
+                    double tb = b[pi]; b[pi] = b[j]; b[j] = tb;
+                }
+                double[] LUj = LU[j];
+                double p = LUj[j];
+                if (p == 0.0) continue;
+                double invP = 1.0 / p;
+                double bj = b[j];
+                for (int i = j + 1; i < N; ++i)
+                {
+                    double[] LUi = LU[i];
+                    double aij = LUi[j];
+                    if (aij == 0.0) continue;
+                    double s = aij * invP;
+                    LUi[j] = s;
+                    for (int k = j + 1; k < N; k += vectorLength)
+                    {
+                        var src = new Vector<double>(LUj, k);
+                        var dst = new Vector<double>(LUi, k);
+                        (dst - src * s).CopyTo(LUi, k);
+                    }
+                    b[i] -= bj * s;
+                }
+            }
+            for (int c = N - 1; c >= 0; --c)
+            {
+                double p = LU[c][c];
+                if (p == 0.0) continue;
+                double xc = b[c] / p;
+                b[c] = xc;
+                if (xc != 0.0)
+                {
+                    for (int r = 0; r < c; ++r)
+                        b[r] -= LU[r][c] * xc;
+                }
+            }
+        }
+
+        private static void BackSolve(double[][] LU, int[] piv, double[] b, int N)
+        {
+            for (int j = 0; j < N; ++j)
+            {
+                int pi = piv[j];
+                if (pi != j)
+                {
+                    double tb = b[pi]; b[pi] = b[j]; b[j] = tb;
+                }
+            }
+            for (int j = 0; j < N; ++j)
+            {
+                double bj = b[j];
+                if (bj != 0.0)
+                {
+                    for (int i = j + 1; i < N; ++i)
+                        b[i] -= LU[i][j] * bj;
+                }
+            }
+            for (int c = N - 1; c >= 0; --c)
+            {
+                double p = LU[c][c];
+                if (p == 0.0) continue;
+                double xc = b[c] / p;
+                b[c] = xc;
+                if (xc != 0.0)
+                {
+                    for (int r = 0; r < c; ++r)
+                        b[r] -= LU[r][c] * xc;
+                }
+            }
         }
 
         // Solve a system of linear equations
