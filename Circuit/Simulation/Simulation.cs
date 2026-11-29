@@ -678,76 +678,20 @@ namespace Circuit
                 code.DeclInit(deltas[j], LinqExpr.Negate(LinqExpr.ArrayAccess(LinqExpr.ArrayAccess(Ab, LinqExpr.Constant(j)), LinqExpr.Constant(N))));
         }
 
-        // A human readable implementation of RowReduce.
+        // Pivoted Gaussian elimination + back-substitution (N^3/3 flops vs Gauss-Jordan's N^3/2).
         public static void Solve(double[][] Ab, int M, int N)
         {
-            // Solve for dx.
-            // For each column...
-            for (int j = 0; j < Math.Min(M, N); ++j)
+            int nUnknowns = N - 1;
+            int kMax = Math.Min(M, nUnknowns);
+
+            // Forward elimination (upper triangular).
+            for (int j = 0; j < kMax; ++j)
             {
                 int pi = j;
                 double max = Math.Abs(Ab[j][j]);
 
-                // Find a pivot row for this variable.
                 for (int i = j + 1; i < M; ++i)
                 {
-                    double[] Abi = Ab[i];
-                    // if(|JxF[i][j]| > max) { pi = i, max = |JxF[i][j]| }
-                    double maxj = Math.Abs(Abi[j]);
-                    if (maxj > max)
-                    {
-                        pi = i;
-                        max = maxj;
-                    }
-                }
-
-                // Swap pivot row with the current row.
-                if (pi != j)
-                {
-                    var Abpi = Ab[pi];
-                    Ab[pi] = Ab[j];
-                    Ab[j] = Abpi;
-                }
-
-                double[] Abj = Ab[j];
-
-                // Eliminate all other rows.
-                double p = Abj[j];
-                if (p == 0) continue;
-                for (int i = 0; i < M; ++i)
-                {
-                    if (i == j) continue;
-                    double[] Abi = Ab[i];
-                    if (Abi[j] == 0.0) continue;
-
-                    double s = Abi[j] / p;
-                    for (int ij = j + 1; ij < N; ++ij)
-                        Abi[ij] -= Abj[ij] * s;
-                }
-
-                // Scale the pivot row, so the pivot is one.
-                double inv_p = 1.0 / p;
-                for (int ij = j + 1; ij < N; ++ij)
-                    Abj[ij] *= inv_p;
-            }
-        }
-
-        //This algorith has no tail-loop - it requires arrays to be padded to N + Vector.Count - 1
-        private static void SolveVector(double[][] Ab, int M, int N)
-        {
-            var vectorLength = Vector<double>.Count;
-
-            // Solve for dx.
-            // For each variable in the system...
-            for (int j = 0; j < Math.Min(M, N); ++j)
-            {
-                int pi = j;
-                double max = Math.Abs(Ab[j][j]);
-
-                // Find a pivot row for this variable.
-                for (int i = j + 1; i < M; ++i)
-                {
-                    // if(|JxF[i][j]| > max) { pi = i, max = |JxF[i][j]| }
                     double maxj = Math.Abs(Ab[i][j]);
                     if (maxj > max)
                     {
@@ -756,7 +700,6 @@ namespace Circuit
                     }
                 }
 
-                // Swap pivot row with the current row.
                 if (pi != j)
                 {
                     var tmp = Ab[pi];
@@ -765,31 +708,99 @@ namespace Circuit
                 }
 
                 double[] Abj = Ab[j];
-
-                // Eliminate all other rows.
                 double p = Abj[j];
-                if (p == 0) continue;
-                for (int i = 0; i < M; ++i)
-                {
-                    if (i == j) continue;
-                    double[] Abi = Ab[i];
-                    if (Abi[j] == 0) continue;
+                if (p == 0.0) continue;
+                double invP = 1.0 / p;
 
-                    double s = Abi[j] / p;
-                    for (int ij = j + 1; ij < N; ij += vectorLength)
+                for (int i = j + 1; i < M; ++i)
+                {
+                    double[] Abi = Ab[i];
+                    double aij = Abi[j];
+                    if (aij == 0.0) continue;
+
+                    double s = aij * invP;
+                    for (int k = j + 1; k < N; ++k)
+                        Abi[k] -= Abj[k] * s;
+                }
+            }
+
+            // Back-substitution.
+            for (int j = kMax - 1; j >= 0; --j)
+            {
+                double[] Abj = Ab[j];
+                double p = Abj[j];
+                if (p == 0.0) continue;
+
+                double sum = Abj[nUnknowns];
+                for (int k = j + 1; k < nUnknowns; ++k)
+                    sum -= Abj[k] * Ab[k][nUnknowns];
+                Abj[nUnknowns] = sum / p;
+            }
+        }
+
+        // Vectorized pivoted Gaussian elimination + back-substitution (requires padded rows).
+        private static void SolveVector(double[][] Ab, int M, int N)
+        {
+            int nUnknowns = N - 1;
+            int kMax = Math.Min(M, nUnknowns);
+            int vectorLength = Vector<double>.Count;
+
+            for (int j = 0; j < kMax; ++j)
+            {
+                int pi = j;
+                double max = Math.Abs(Ab[j][j]);
+
+                for (int i = j + 1; i < M; ++i)
+                {
+                    double maxj = Math.Abs(Ab[i][j]);
+                    if (maxj > max)
                     {
-                        var source = new Vector<double>(Abj, ij);
-                        var target = new Vector<double>(Abi, ij);
-                        var res = target - (source * s);
-                        res.CopyTo(Abi, ij);
+                        pi = i;
+                        max = maxj;
                     }
                 }
 
-                // Scale the pivot row, so the pivot is one.
-                // TODO: Vectorize
-                double inv_p = 1.0 / p;
-                for (int ij = j + 1; ij < N; ++ij)
-                    Abj[ij] *= inv_p;
+                if (pi != j)
+                {
+                    var tmp = Ab[pi];
+                    Ab[pi] = Ab[j];
+                    Ab[j] = tmp;
+                }
+
+                double[] Abj = Ab[j];
+                double p = Abj[j];
+                if (p == 0.0) continue;
+                double invP = 1.0 / p;
+
+                for (int i = j + 1; i < M; ++i)
+                {
+                    double[] Abi = Ab[i];
+                    double aij = Abi[j];
+                    if (aij == 0.0) continue;
+
+                    double s = aij * invP;
+                    for (int k = j + 1; k < N; k += vectorLength)
+                    {
+                        var source = new Vector<double>(Abj, k);
+                        var target = new Vector<double>(Abi, k);
+                        (target - source * s).CopyTo(Abi, k);
+                    }
+                }
+            }
+
+            // Column-oriented back-substitution (no serial dot-product chain).
+            for (int c = kMax - 1; c >= 0; --c)
+            {
+                double[] Abc = Ab[c];
+                double p = Abc[c];
+                if (p == 0.0) continue;
+                double xc = Abc[nUnknowns] / p;
+                Abc[nUnknowns] = xc;
+                if (xc != 0.0)
+                {
+                    for (int r = 0; r < c; ++r)
+                        Ab[r][nUnknowns] -= Ab[r][c] * xc;
+                }
             }
         }
 
