@@ -150,16 +150,25 @@ namespace Circuit
                 // Evaluate variables at t=0.
                 .OfType<Equal>(), y.Select(j => j.Substitute(t, 0)));
 
-            // Solve partitions independently.
+            // Solve partitions independently (linearly reduce each partition before NSolve).
             foreach (SystemOfEquations i in dc.Partition())
             {
                 Cancel.ThrowIfCancellationRequested();
                 LogExpressions(Log, MessageType.Verbose, "Steady state system for partition:", i.Select(j => Equal.New(j, 0)));
                 try
                 {
-                    List<Arrow> part = i.Equations.Select(j => Equal.New(j, 0)).NSolve(i.Unknowns.Select(j => Arrow.New(j, 0)));
-                    initial.AddRange(part);
-                    LogExpressions(Log, MessageType.Verbose, "Initial conditions:", part); 
+                    i.RowReduce();
+                    List<Arrow> linearDc = i.Solve();
+                    List<Arrow> solvedDc = new List<Arrow>(linearDc.Count + i.Unknowns.Count());
+                    if (i.Unknowns.Any())
+                    {
+                        List<Arrow> nl = i.Equations.Select(j => Equal.New(j, 0)).NSolve(i.Unknowns.Select(j => Arrow.New(j, 0)));
+                        solvedDc.AddRange(nl);
+                    }
+                    foreach (Arrow a in linearDc)
+                        solvedDc.Add(Arrow.New(a.Left, a.Right.Evaluate(solvedDc)));
+                    initial.AddRange(solvedDc);
+                    LogExpressions(Log, MessageType.Verbose, "Initial conditions:", solvedDc);
                 }
                 catch (Exception)
                 {
@@ -247,7 +256,6 @@ namespace Circuit
 
                     // Initial guess for y[t] = y[t - h].
                     IEnumerable<Arrow> guess = F.Unknowns.Select(i => Arrow.New(i, i.Substitute(t, t - h))).ToList();
-                    guess = Factor(guess);
 
                     // Newton system equations.
                     IEnumerable<LinearCombination> equations = nonlinear.Equations.Buffer();
