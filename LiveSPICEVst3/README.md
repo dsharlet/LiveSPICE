@@ -17,7 +17,11 @@ The simulation runs on the regular .NET runtime (JIT), not NativeAOT: LiveSPICE 
 time (`System.Linq.Expressions`), which needs the JIT to run at full speed.
 
 Status: tested on macOS (Apple Silicon) in REAPER. The CMake project also has the code paths for Windows and Linux,
-but they haven't been tested yet.
+but they haven't been built or tested yet.
+
+This plugin was written by an AI (Anthropic's Claude, using Claude Code), directed and tested by a human
+contributor. See [the main README](../README.md#about-the-cross-platform-port-and-performance-work) for what was
+tested and what still needs testing.
 
 Requirements
 ------------
