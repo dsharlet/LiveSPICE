@@ -306,20 +306,6 @@ namespace Circuit
         //  { ... }
         private Action<int, double, double[][], double[][]> DefineProcess(TransientSolution Solution)
         {
-            // Compile the process into methods the JIT can optimize, if possible (see SimulationSplit.cs).
-            if (splitProcess && SolutionSize(Solution) > SplitThreshold)
-            {
-                try
-                {
-                    return DefineSplitProcess(Solution);
-                }
-                catch (NotSupportedException Ex)
-                {
-                    Log.WriteLine(MessageType.Verbose, "Compiling the simulation as one method: {0}", Ex.Message);
-                }
-            }
-
-
             // Map expressions to identifiers in the syntax tree.
             var inputs = new List<KeyValuePair<Expression, LinqExpr>>();
             var outputs = new List<KeyValuePair<Expression, LinqExpr>>();
@@ -570,6 +556,20 @@ namespace Circuit
                 code.Add(LinqExpr.Assign(i.Value, code[i.Key]));
 
             var lambda = code.Build<Action<int, double, double[][], double[][]>>();
+
+            // If the JIT wouldn't optimize this method because it is too large, compile the process into several
+            // methods instead (see SimulationSplit.cs).
+            if (splitProcess && !JitSize.Of(lambda).Optimizable)
+            {
+                try
+                {
+                    return DefineSplitProcess(Solution);
+                }
+                catch (NotSupportedException Ex)
+                {
+                    Log.WriteLine(MessageType.Verbose, "Compiling the simulation as one method: {0}", Ex.Message);
+                }
+            }
             return lambda.Compile();
         }
 

@@ -38,6 +38,7 @@ namespace Circuit
             // Functions.
             UnknownFunction,
             GlobalFunction,
+            LookupTableFunction,
             // Expressions.
             Constant,
             Variable,
@@ -227,6 +228,17 @@ namespace Circuit
                     return id;
                 }
 
+                // Lookup table functions of the components are recreated from their names.
+                if (f is HermiteLutFunction lut)
+                {
+                    HermiteLutFunction table = Triode.ResolveLut(lut.Name);
+                    if (table == null || table.IsDeriv != lut.IsDeriv)
+                        throw new NotSupportedException("Can't serialize function " + f.Name);
+                    id = Define(f, Tag.LookupTableFunction);
+                    w.Write(f.Name);
+                    return id;
+                }
+
                 // Other functions must be found by name in the global namespace.
                 Function resolved;
                 try
@@ -405,6 +417,11 @@ namespace Circuit
                         if (delta is Call dc && dc.Target.Name == name && count == 1)
                             return dc.Target;
                         return UnknownFunction.New(name, parameters);
+                    }
+                    case Tag.LookupTableFunction:
+                    {
+                        string name = r.ReadString();
+                        return Triode.ResolveLut(name) ?? throw new InvalidDataException("Unknown lookup table function " + name);
                     }
                     case Tag.GlobalFunction:
                         // Resolved when it is called, the overload depends on the arguments.

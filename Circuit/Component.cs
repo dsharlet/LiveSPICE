@@ -226,6 +226,7 @@ namespace Circuit
         }
 
         private static readonly HermiteLutFunction LinExpm1Lut = CreateLinExpm1Lut();
+        internal static HermiteLutFunction LinExpm1Function { get { return LinExpm1Lut; } }
 
         private static HermiteLutFunction CreateLinExpm1Lut()
         {

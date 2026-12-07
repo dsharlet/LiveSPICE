@@ -235,7 +235,7 @@ namespace Circuit
 
         internal static HermiteLutFunction GetKorenSoftplusPowLut(double ex)
         {
-            string key = $"koren_sp_{ex:R}";
+            string key = FormattableString.Invariant($"koren_sp_{ex:R}");
             return GetOrBuildLut(key, () =>
             {
                 Func<double, double> val = w =>
@@ -252,9 +252,34 @@ namespace Circuit
             });
         }
 
+        /// <summary>
+        /// Get the lookup table function with the given name (as made by the functions here, or Component's LinExpm1,
+        /// or the derivative of one, with "_d" appended), building it if necessary. Used to recreate the functions of a
+        /// solution in another process (see SolutionSerializer). Returns null if the name isn't one of these.
+        /// </summary>
+        internal static HermiteLutFunction ResolveLut(string Name)
+        {
+            bool deriv = Name.EndsWith("_d");
+            string key = deriv ? Name.Substring(0, Name.Length - 2) : Name;
+            HermiteLutFunction f = null;
+            string[] parts = key.Split('_');
+            double P(int i) { return double.Parse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture); }
+            if (key == "LinExpm1")
+                f = Component.LinExpm1Function;
+            else if (key.StartsWith("koren_sp_") && parts.Length == 3)
+                f = GetKorenSoftplusPowLut(P(2));
+            else if (key.StartsWith("dz_ig_") && parts.Length == 6)
+                f = GetDempwolfGridLut(P(2), P(3), P(4), P(5));
+            else if (key.StartsWith("dz_ik_") && parts.Length == 5)
+                f = GetDempwolfCathodeLut(P(2), P(3), P(4));
+            if (f == null || f.Name != key)
+                return null;
+            return deriv ? f.Derivative : f;
+        }
+
         private static HermiteLutFunction GetDempwolfGridLut(double gg, double cg, double xi, double ig0)
         {
-            string key = $"dz_ig_{gg:R}_{cg:R}_{xi:R}_{ig0:R}";
+            string key = FormattableString.Invariant($"dz_ig_{gg:R}_{cg:R}_{xi:R}_{ig0:R}");
             return GetOrBuildLut(key, () =>
             {
                 double xMin = -50.0 / cg;
@@ -278,7 +303,7 @@ namespace Circuit
 
         private static HermiteLutFunction GetDempwolfCathodeLut(double g, double c, double gamma)
         {
-            string key = $"dz_ik_{g:R}_{c:R}_{gamma:R}";
+            string key = FormattableString.Invariant($"dz_ik_{g:R}_{c:R}_{gamma:R}");
             return GetOrBuildLut(key, () =>
             {
                 double xMin = -50.0 / c;

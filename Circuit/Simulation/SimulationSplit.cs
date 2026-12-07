@@ -521,27 +521,6 @@ namespace Circuit
             }
         }
 
-        /// <summary>
-        /// Simulations with more expression nodes than this are split into several methods. Smaller simulations are
-        /// compiled into one method, which the JIT optimizes, and is faster than the split version.
-        /// </summary>
-        public static int SplitThreshold { get; set; } = 9000;
-
-        // The size of the expressions of a solution, in nodes.
-        private static int SolutionSize(TransientSolution Solution)
-        {
-            var seen = new HashSet<Expression>(new IdentityComparer());
-            int size = 0;
-            foreach (SolutionSet ss in Solution.Solutions)
-            {
-                if (ss is LinearSolutions L)
-                    size += L.Solutions.Sum(i => CountNodes(i.Right, seen));
-                else if (ss is NewtonIteration S)
-                    size += S.Equations.Sum(i => CountNodes(i, seen)) + (S.KnownDeltas != null ? S.KnownDeltas.Sum(i => CountNodes(i.Right, seen)) : 0);
-            }
-            return size;
-        }
-
         // The subexpressions of x.
         private static IEnumerable<Expression> Children(Expression x)
         {
