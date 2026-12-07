@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Threading;
 using Util;
 using LinqExpr = System.Linq.Expressions.Expression;
 using ParamExpr = System.Linq.Expressions.ParameterExpression;
@@ -30,7 +31,7 @@ namespace Circuit
     /// <summary>
     /// Simulate a circuit.
     /// </summary>
-    public class Simulation
+    public partial class Simulation
     {
         protected static readonly Variable t = TransientSolution.t;
 
@@ -51,7 +52,7 @@ namespace Circuit
         /// <summary>
         /// Get the timestep for the simulation.
         /// </summary>
-        public double TimeStep { get { return (double)(Solution.TimeStep * oversample); } }
+        public double TimeStep { get { return compiled.TimeStep; } }
 
         private ILog log = new NullLog();
         /// <summary>
@@ -59,14 +60,45 @@ namespace Circuit
         /// </summary>
         public ILog Log { get { return log; } set { log = value; } }
 
-        private TransientSolution solution;
+        // The solution, inputs and outputs, and the process compiled for them. These are swapped together
+        // atomically, so Run always sees a process that matches its solution and buffers.
+        private sealed class CompiledSolution
+        {
+            public readonly TransientSolution Solution;
+            public readonly Expression[] Input;
+            public readonly Expression[] Output;
+            public readonly Action<int, double, double[][], double[][]> Process;
+            // The time step of one output sample.
+            public readonly double TimeStep;
+            // Buffer arrays reused by Run, to avoid allocating on every call.
+            public readonly double[][] InputBuffers;
+            public readonly double[][] OutputBuffers;
+
+            public CompiledSolution(TransientSolution Solution, int Oversample, Expression[] Input, Expression[] Output, Action<int, double, double[][], double[][]> Process)
+            {
+                this.Solution = Solution;
+                this.Input = Input;
+                this.Output = Output;
+                this.Process = Process;
+                TimeStep = (double)(Solution.TimeStep * Oversample);
+                InputBuffers = new double[Input.Length][];
+                OutputBuffers = new double[Output.Length][];
+            }
+        }
+        private volatile CompiledSolution compiled;
+        // The output expressions of the process being run.
+        internal Expression[] RunningOutput { get { return compiled.Output; } }
+        // Serializes compiling processes, which also modifies the globals.
+        private readonly object compileLock = new object();
+
         /// <summary>
-        /// Solution of the circuit we are simulating.
+        /// Solution of the circuit we are simulating. Setting this invalidates the compiled process, which will be
+        /// compiled on the next call to Run. Use UpdateSolution to compile the new solution on another thread instead.
         /// </summary>
         public TransientSolution Solution
         {
-            get { return solution; }
-            set { solution = value; InvalidateProcess(); }
+            get { return compiled.Solution; }
+            set { compiled = new CompiledSolution(value, oversample, input, output, null); }
         }
 
         private int oversample = 8;
@@ -75,7 +107,7 @@ namespace Circuit
         /// </summary>
         public int Oversample { get { return oversample; } set { oversample = value; InvalidateProcess(); } }
 
-        private int iterations = 8;
+        private int iterations = 32;
         /// <summary>
         /// Maximum number of iterations allowed for the simulation to converge.
         /// </summary>
@@ -100,6 +132,13 @@ namespace Circuit
 
         // Stores any global state in the simulation (previous state values, mostly).
         private Dictionary<Expression, GlobalExpr<double>> globals = new Dictionary<Expression, GlobalExpr<double>>();
+
+        private bool extrapolateGuesses = true;
+        /// <summary>
+        /// Start Newton's method from a linear extrapolation of the two previous values of the unknowns, instead of the
+        /// previous value.
+        /// </summary>
+        public bool ExtrapolateGuesses { get { return extrapolateGuesses; } set { extrapolateGuesses = value; InvalidateProcess(); } }
         // Add a new global and set it to 0 if it didn't already exist.
         private void AddGlobal(Expression Name)
         {
@@ -115,7 +154,7 @@ namespace Circuit
         /// <param name="Output">Expressions describing outputs to be saved from the simulation.</param>
         public Simulation(TransientSolution Solution)
         {
-            solution = Solution;
+            compiled = new CompiledSolution(Solution, oversample, input, output, null);
 
             // If any system depends on the previous value of an unknown, we need a global variable for it.
             for (int n = -1; n >= MaxDelay; n--)
@@ -129,10 +168,15 @@ namespace Circuit
                     AddGlobal(i.Evaluate(t_tn));
             }
 
-            // Also need globals for any Newton's method unknowns.
+            // Also need globals for any Newton's method unknowns, for the two previous timesteps (the initial guesses
+            // extrapolate from them).
             Arrow t_t1 = Arrow.New(t, t - Solution.TimeStep);
+            Arrow t_t2 = Arrow.New(t, t - 2 * Solution.TimeStep);
             foreach (Expression i in Solution.Solutions.OfType<NewtonIteration>().SelectMany(i => i.Unknowns))
+            {
                 AddGlobal(i.Evaluate(t_t1));
+                AddGlobal(i.Evaluate(t_t2));
+            }
 
             // Set the global values to the initial conditions of the solution.
             foreach (KeyValuePair<Expression, GlobalExpr<double>> i in globals)
@@ -155,14 +199,39 @@ namespace Circuit
         /// <param name="Output">Buffers to receive output samples.</param>
         public void Run(int N, IEnumerable<double[]> Input, IEnumerable<double[]> Output)
         {
-            if (_process == null)
-                _process = DefineProcess();
+            CompiledSolution c = compiled;
+            if (c.Process == null)
+                c = CompileProcess();
+            Run(c, N, Input.AsArray(), Output.AsArray());
+        }
 
+        /// <summary>
+        /// Process some samples with this simulation. The buffers are found by calling Input and Output for
+        /// each input and output expression of the process being run, so they always match it, even if the
+        /// process is concurrently replaced with Update.
+        /// </summary>
+        /// <param name="N">Number of samples to process.</param>
+        /// <param name="Input">Returns the buffer for an input expression.</param>
+        /// <param name="Output">Returns the buffer for an output expression.</param>
+        public void Run(int N, Func<Expression, double[]> Input, Func<Expression, double[]> Output)
+        {
+            CompiledSolution c = compiled;
+            if (c.Process == null)
+                c = CompileProcess();
+            for (int i = 0; i < c.Input.Length; ++i)
+                c.InputBuffers[i] = Input(c.Input[i]);
+            for (int i = 0; i < c.Output.Length; ++i)
+                c.OutputBuffers[i] = Output(c.Output[i]);
+            Run(c, N, c.InputBuffers, c.OutputBuffers);
+        }
+
+        private void Run(CompiledSolution c, int N, double[][] Input, double[][] Output)
+        {
             try
             {
                 try
                 {
-                    _process(N, n*TimeStep, Input.AsArray(), Output.AsArray());
+                    c.Process(N, n * c.TimeStep, Input, Output);
                     n += N;
                 }
                 catch (TargetInvocationException Ex)
@@ -179,18 +248,78 @@ namespace Circuit
         public void Run(double[] Input, IEnumerable<double[]> Output) { Run(Input.Length, new[] { Input }, Output); }
         public void Run(double[] Input, double[] Output) { Run(Input.Length, new[] { Input }, new[] { Output }); }
 
-        private Action<int, double, double[][], double[][]> _process;
         // Force rebuilding of the process function.
         private void InvalidateProcess()
         {
-            _process = null;
+            compiled = new CompiledSolution(compiled.Solution, oversample, input, output, null);
+        }
+
+        // Compile the process for the current solution, if it isn't compiled already.
+        private CompiledSolution CompileProcess()
+        {
+            lock (compileLock)
+            {
+                CompiledSolution c = compiled;
+                if (c.Process == null)
+                {
+                    Action<int, double, double[][], double[][]> process = DefineProcess(c.Solution);
+                    c = new CompiledSolution(c.Solution, oversample, input, output, process);
+                    compiled = c;
+                }
+                return c;
+            }
+        }
+
+        /// <summary>
+        /// Compile the process for the current solution now, instead of on the next call to Run. This can be called
+        /// from any thread, so the (slow) compilation can happen away from the thread calling Run.
+        /// </summary>
+        public void Compile() { CompileProcess(); }
+
+        /// <summary>
+        /// Replace the solution being simulated, keeping the state of the simulation. The new solution is compiled
+        /// on the calling thread, and then swapped in atomically. This can be called from a background thread while
+        /// another thread is calling Run: Run continues with the previous solution until the new one is ready.
+        /// The new solution should have the same time step as the current one.
+        /// </summary>
+        public void UpdateSolution(TransientSolution Solution) { Update(Solution, input, output); }
+
+        /// <summary>
+        /// Like UpdateSolution, but also changes the inputs and outputs of the simulation. Buffers passed to Run
+        /// must match the Input and Output of the process that is running: use the Run overload taking functions
+        /// to get the buffers, which matches them to the running process.
+        /// </summary>
+        public void Update(TransientSolution Solution, IEnumerable<Expression> Input, IEnumerable<Expression> Output)
+        {
+            lock (compileLock)
+            {
+                // Set the fields directly, the property setters would invalidate the running process.
+                input = Input.ToArray();
+                output = Output.ToArray();
+                Action<int, double, double[][], double[][]> process = DefineProcess(Solution);
+                compiled = new CompiledSolution(Solution, oversample, input, output, process);
+            }
         }
 
         // The resulting lambda processes N samples, using buffers provided for Input and Output:
         //  void Process(int N, double t0, double T, double[] Input0 ..., double[] Output0 ...)
         //  { ... }
-        private Action<int, double, double[][], double[][]> DefineProcess()
+        private Action<int, double, double[][], double[][]> DefineProcess(TransientSolution Solution)
         {
+            // Compile the process into methods the JIT can optimize, if possible (see SimulationSplit.cs).
+            if (splitProcess && SolutionSize(Solution) > SplitThreshold)
+            {
+                try
+                {
+                    return DefineSplitProcess(Solution);
+                }
+                catch (NotSupportedException Ex)
+                {
+                    Log.WriteLine(MessageType.Verbose, "Compiling the simulation as one method: {0}", Ex.Message);
+                }
+            }
+
+
             // Map expressions to identifiers in the syntax tree.
             var inputs = new List<KeyValuePair<Expression, LinqExpr>>();
             var outputs = new List<KeyValuePair<Expression, LinqExpr>>();
@@ -217,6 +346,7 @@ namespace Circuit
             }
 
             Arrow t_t1 = Arrow.New(Simulation.t, Simulation.t - Solution.TimeStep);
+            Arrow t_t2 = Arrow.New(Simulation.t, Simulation.t - 2 * Solution.TimeStep);
 
             // Create globals to store previous values of inputs.
             foreach (Expression i in Input.Distinct())
@@ -228,7 +358,7 @@ namespace Circuit
             LinqExpr Zero = LinqExpr.Constant(0);
 
             // double h = T / Oversample
-            LinqExpr h = LinqExpr.Constant(TimeStep / (double)Oversample);
+            LinqExpr h = LinqExpr.Constant((double)(Solution.TimeStep * oversample) / (double)Oversample);
 
             // double invOversample = 1 / Oversample
             LinqExpr invOversample = LinqExpr.Constant(1.0 / (double)Oversample);
@@ -249,9 +379,14 @@ namespace Circuit
             ++N;
             Log.WriteLine(MessageType.Verbose, Vector.IsHardwareAccelerated ? "Vector hardware acceleration enabled" : "No vector hardware acceleration");
 
-            LinqExpr JxF = code.DeclInit<double[][]>("JxF", LinqExpr.NewArrayBounds(typeof(double[]), LinqExpr.Constant(M)));
+            // Plan how to solve the Newton iterations, using the sparsity of the systems.
+            Dictionary<NewtonIteration, SparseSystem> sparseSystems = PlanSparseSolves(Solution);
+
+            // The arrays are allocated once here, so running the process doesn't allocate.
+            double[][] jxf = new double[M][];
             for (int j = 0; j < M; ++j)
-                code.Add(LinqExpr.Assign(LinqExpr.ArrayAccess(JxF, LinqExpr.Constant(j)), LinqExpr.NewArrayBounds(typeof(double), Vector.IsHardwareAccelerated ? LinqExpr.Constant(N + Vector<double>.Count - 1) : LinqExpr.Constant(N))));
+                jxf[j] = new double[Vector.IsHardwareAccelerated ? N + Vector<double>.Count - 1 : N];
+            LinqExpr JxF = LinqExpr.Constant(jxf);
 
             // for (int n = 0; n < SampleCount; ++n)
             ParamExpr n = code.Decl<int>("n");
@@ -312,9 +447,17 @@ namespace Circuit
                             {
                                 NewtonIteration S = (NewtonIteration)ss;
 
-                                // Start with the initial guesses from the solution.
+                                // Start with the initial guesses from the solution (the previous value). If enabled, extrapolate
+                                // linearly from the two previous values instead, which is usually closer, so Newton's
+                                // method needs fewer iterations.
                                 foreach (Arrow i in S.Guesses)
-                                    code.DeclInit(i.Left, i.Right);
+                                {
+                                    Expression prev1 = i.Left.Evaluate(t_t1), prev2 = i.Left.Evaluate(t_t2);
+                                    if (ExtrapolateGuesses && i.Right.Equals(prev1) && globals.ContainsKey(prev2))
+                                        code.DeclInit(i.Left, LinqExpr.Subtract(LinqExpr.Multiply(LinqExpr.Constant(2.0), code[prev1]), code[prev2]));
+                                    else
+                                        code.DeclInit(i.Left, i.Right);
+                                }
 
                                 // int it = iterations
                                 LinqExpr it = code.ReDeclInit<int>("it", Iterations);
@@ -322,7 +465,10 @@ namespace Circuit
                                 code.DoWhile((Break) =>
                                 {
                                     // Solve the un-solved system.
-                                    Solve(code, JxF, S.Equations, S.UnknownDeltas);
+                                    if (sparseSystems.TryGetValue(S, out SparseSystem sparse))
+                                        SolveSparse(code, JxF, S.Equations, S.UnknownDeltas, sparse);
+                                    else
+                                        Solve(code, JxF, S.Equations, S.UnknownDeltas);
 
                                     // Compile the pre-solved solutions.
                                     if (S.KnownDeltas != null)
