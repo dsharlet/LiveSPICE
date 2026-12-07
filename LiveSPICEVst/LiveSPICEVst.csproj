@@ -22,6 +22,8 @@
     <ProjectReference Include="..\ComputerAlgebra\ComputerAlgebra\ComputerAlgebra.csproj" />
     <ProjectReference Include="..\SchematicControls\SchematicControls.csproj" />
     <ProjectReference Include="..\Util\Util.csproj" />
+    <!-- The helper process that solves circuits (see Circuit/Simulation/SolverProcess.cs), copied next to Circuit.dll. -->
+    <ProjectReference Include="..\SolverHost\SolverHost.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="AudioPlugSharp" Version="0.6.10" />

@@ -15,7 +15,7 @@ namespace LiveSPICEVst
         public VstProgramParameters()
         {
             OverSample = 2;
-            Iterations = 8;
+            Iterations = 32;
 
             ControlParameters = new List<VSTProgramControlParameter>();
         }

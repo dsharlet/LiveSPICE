@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace LiveSPICE
 {
@@ -25,9 +26,12 @@ namespace LiveSPICE
     /// </summary>
     public class SignalCollection : IEnumerable<Signal>, IEnumerable
     {
-        protected List<Signal> x = new List<Signal>();
+        // The signals. This array is replaced, never modified, so the audio thread can use it without locking.
+        // Changes to the collection are serialized by writeLock, which the audio thread never takes.
+        private volatile Signal[] x = new Signal[0];
+        private readonly object writeLock = new object();
 
-        public Signal this[int index] { get { lock (x) return x[index]; } }
+        public Signal this[int index] { get { return x[index]; } }
 
         public delegate void SignalEventHandler(object sender, SignalEventArgs e);
 
@@ -60,22 +64,22 @@ namespace LiveSPICE
             int truncate = (int)sampleRate / 4;
 
             // Remove the signals that we didn't get data for.
-            ForEach(i =>
+            foreach (Signal i in x)
             {
                 if (i.Clock < clock)
                     i.Clear();
                 else
                     i.Truncate(truncate);
-            });
+            }
 
             clock += SampleCount;
         }
 
         // ICollection<Node>
-        public int Count { get { lock (x) return x.Count; } }
+        public int Count { get { return x.Length; } }
         public void Add(Signal item)
         {
-            lock (x) x.Add(item);
+            lock (writeLock) x = x.Concat(new[] { item }).ToArray();
             OnItemAdded(new SignalEventArgs(item));
         }
         public void AddRange(IEnumerable<Signal> items)
@@ -85,18 +89,27 @@ namespace LiveSPICE
         }
         public void Clear()
         {
-            Signal[] removed = x.ToArray();
-            lock (x) x.Clear();
+            Signal[] removed;
+            lock (writeLock)
+            {
+                removed = x;
+                x = new Signal[0];
+            }
 
             foreach (Signal i in removed)
                 OnItemRemoved(new SignalEventArgs(i));
         }
-        public bool Contains(Signal item) { lock (x) return x.Contains(item); }
-        public void CopyTo(Signal[] array, int arrayIndex) { lock (x) x.CopyTo(array, arrayIndex); }
+        public bool Contains(Signal item) { return x.Contains(item); }
+        public void CopyTo(Signal[] array, int arrayIndex) { x.CopyTo(array, arrayIndex); }
         public bool Remove(Signal item)
         {
             bool ret;
-            lock (x) ret = x.Remove(item);
+            lock (writeLock)
+            {
+                Signal[] old = x;
+                x = old.Where(i => i != item).ToArray();
+                ret = x.Length != old.Length;
+            }
             if (ret)
                 OnItemRemoved(new SignalEventArgs(item));
             return ret;
@@ -113,12 +126,12 @@ namespace LiveSPICE
         /// <param name="f"></param>
         public void ForEach(Action<Signal> f)
         {
-            lock (x) foreach (Signal i in x)
-                    f(i);
+            foreach (Signal i in x)
+                f(i);
         }
 
         // IEnumerable<Node>
-        public IEnumerator<Signal> GetEnumerator() { return x.GetEnumerator(); }
+        public IEnumerator<Signal> GetEnumerator() { return ((IEnumerable<Signal>)x).GetEnumerator(); }
 
         IEnumerator IEnumerable.GetEnumerator() { return this.GetEnumerator(); }
     }
