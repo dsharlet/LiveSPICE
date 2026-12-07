@@ -1,5 +1,6 @@
 ﻿using ComputerAlgebra;
 using System.ComponentModel;
+using System.Linq;
 
 namespace Circuit
 {
@@ -20,11 +21,23 @@ namespace Circuit
 
         public static Expression Analyze(Analysis Mna, string Name, Node Anode, Node Cathode, Expression C)
         {
-            // Ensure that V is not multiple variables.
-            Expression V = Anode.V - Cathode.V;
-            V = Mna.AddUnknownEqualTo("V" + Name, V);
-            // i = C*dV/dt
-            Expression i = C * D(V, t);
+            Expression i;
+            var loop = Mna.FindCapacitorPath(Anode.V, Cathode.V);
+            if (loop != null)
+            {
+                // This capacitor closes a loop of capacitors: its voltage is the sum of the others'
+                // around the loop, so it doesn't get a state variable of its own.
+                i = C * loop.Aggregate((Expression)0, (sum, j) => sum + j.Sign * D(j.V, t));
+            }
+            else
+            {
+                // Ensure that V is not multiple variables.
+                Expression V = Anode.V - Cathode.V;
+                V = Mna.AddUnknownEqualTo("V" + Name, V);
+                Mna.AddCapacitorBranch(Anode.V, Cathode.V, V);
+                // i = C*dV/dt
+                i = C * D(V, t);
+            }
             //i = Mna.AddUnknownEqualTo("i" + Name, i);
             Mna.AddPassiveComponent(Anode, Cathode, i);
             return i;
