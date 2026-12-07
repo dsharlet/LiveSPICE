@@ -14,6 +14,8 @@
     <RollForward>LatestMajor</RollForward>
     <!-- Launched with "dotnet exec", an apphost isn't needed. -->
     <UseAppHost>false</UseAppHost>
+    <!-- Always framework-dependent, so applications that reference it can be published for a runtime identifier. -->
+    <SelfContained>false</SelfContained>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 

@@ -12,8 +12,8 @@ Platforms
 | Project | Windows | macOS | Linux |
 |---|---|---|---|
 | LiveSPICE application (`LiveSPICE`) | Yes | No (WPF) | No (WPF) |
-| VST2 plugin (`LiveSPICEVst`) | Yes | No | No |
-| VST3 plugin (`LiveSPICEVst3`) | Builds, not tested yet | Yes (Apple Silicon, tested in REAPER) | Builds, not tested yet |
+| Windows plugin (`LiveSPICEVst`, a VST3 plugin made with AudioPlugSharp) | Yes | No | No |
+| Cross-platform VST3 plugin (`LiveSPICEVst3`) | Not built or tested yet | Yes (Apple Silicon, tested in REAPER) | Not built or tested yet |
 | Simulation library (`Circuit`) and tests (`Tests`) | Yes | Yes | Yes |
 
 The Windows-only projects can still be compiled on other platforms (with `-p:EnableWindowsTargeting=true`), to check
@@ -90,15 +90,16 @@ What was tested, on macOS (Apple M4 Pro):
 
 What hasn't been tested yet:
 
-- **The LiveSPICE application and the VST2 plugin (Windows) were changed, but only compiled, not run.** The changes
-  (background builds, the solver helper process, the oscilloscope's ring buffers, fades, the new defaults) need to be
-  tried on Windows: loading circuits, changing settings and component values while running, the oscilloscope, and the
-  VST2 plugin in a DAW.
-- The VST3 plugin on Windows and Linux: the code paths are there, but it hasn't been built or run on them.
+- **The LiveSPICE application and the Windows plugin (`LiveSPICEVst`) were changed, but only compiled, not run.**
+  The changes (background builds, the solver helper process, the oscilloscope's ring buffers, fades, the new defaults)
+  need to be tried on Windows: loading circuits, changing settings and component values while running, the
+  oscilloscope, and the plugin in a DAW.
+- The cross-platform VST3 plugin on Windows and Linux: the code paths are there, but it hasn't been built or run on
+  them.
 - The VST3 plugin in other DAWs than REAPER, on Intel Macs, and with sample rates and buffer sizes other than the
   ones tested (48 kHz with 256 samples, 96 kHz with 128 and 256 samples).
-- Saving and restoring projects across the VST2 and VST3 plugins (they use the same state format, but it wasn't
-  tried).
+- Moving projects between the Windows plugin and the cross-platform VST3 plugin (they use the same state format,
+  but it wasn't tried).
 - Long sessions: the solver helper process, and the plugin's memory use over hours.
 
 Known issues:

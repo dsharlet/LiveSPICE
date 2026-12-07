@@ -4,8 +4,8 @@ Real-time performance
 This describes the changes made to run circuits faster and more reliably in real time, why they help, and how they
 were measured. These changes (and this document) were written by an AI (Anthropic's Claude, using Claude Code),
 directed and tested by a human contributor; see the [README](../README.md#about-the-cross-platform-port-and-performance-work)
-for what was tested. They are in the `Circuit` library, so they apply to the LiveSPICE application, the Windows VST2
-plugin and the VST3 plugin.
+for what was tested. They are in the `Circuit` library, so they apply to the LiveSPICE application, the Windows
+plugin (`LiveSPICEVst`) and the cross-platform VST3 plugin.
 
 Summary
 -------

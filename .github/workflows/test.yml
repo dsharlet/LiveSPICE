@@ -94,7 +94,7 @@ jobs:
           cmake --build build --config Release --target validator --parallel
           build/bin/Release/validator build/VST3/Release/LiveSPICE.vst3
       - name: Package the plugin
-        run: ditto -c -k --keepParent build/VST3/Release/LiveSPICE.vst3 LiveSPICE-VST3-macOS.zip
+        run: ditto -c -k --norsrc --noextattr --noqtn --keepParent build/VST3/Release/LiveSPICE.vst3 LiveSPICE-VST3-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: LiveSPICE-VST3-macOS

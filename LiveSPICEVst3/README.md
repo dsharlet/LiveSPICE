@@ -1,8 +1,9 @@
 LiveSPICE VST3 plugin
 =====================
 
-A cross-platform VST3 version of the LiveSPICE plugin. It runs the same simulation as the Windows VST2 plugin
-(`LiveSPICEVst`), and saves its state in the same format.
+A cross-platform VST3 version of the LiveSPICE plugin. It runs the same simulation as the Windows plugin
+(`LiveSPICEVst`, a VST3 plugin made with AudioPlugSharp, which only runs on Windows), and saves its state in the same
+format.
 
 It is made of two parts:
 
