@@ -8,7 +8,7 @@ env:
 
 jobs:
   test:
-    name: Test
+    name: Test (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -32,8 +32,41 @@ jobs:
       - name: Run circuit tests
         shell: pwsh
         working-directory: Tests
-        run: dotnet run -c Release --framework net6.0-windows test "Circuits\*.schx"
+        run: dotnet run -c Release test "Circuits/*.schx"
       - name: Run examples
         shell: pwsh
         working-directory: Tests
-        run: dotnet run -c Release --framework net6.0-windows test "Examples\*.schx"
+        run: dotnet run -c Release test "Examples/*.schx"
+
+  test-cross-platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+      - name: Run circuit tests
+        working-directory: Tests
+        run: dotnet run -c Release test "Circuits/*.schx"
+      - name: Run examples
+        working-directory: Tests
+        run: dotnet run -c Release test "Examples/*.schx"
+      # The UI projects only run on Windows for now, but they should still compile everywhere, so changes to the
+      # shared code can be checked on any platform.
+      - name: Check LiveSPICE compiles
+        working-directory: LiveSPICE
+        run: dotnet build -c Release -p:EnableWindowsTargeting=true
+      - name: Check LiveSPICEVst compiles
+        working-directory: LiveSPICEVst
+        run: dotnet build -c Release -p:EnableWindowsTargeting=true
+
