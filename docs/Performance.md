@@ -101,6 +101,27 @@ compile time (`SparseSolve.cs`):
 - New simulations are trained with a short synthetic guitar-like signal before they are used, so their plans cover
   the states the circuit is likely to be in.
 
+Accuracy compared to the original
+---------------------------------
+
+With a 10 second guitar recording at 96 kHz, oversampling 2 and 32 iterations, the output of the new code was
+compared sample by sample with the original's. The JCM800, the Orange Rockerverb and a large amp give the same
+output (-71 to -88 dB, relative to the signal).
+
+The MXR Phase 90 was different: -24 dB in the first 50 ms, growing to about -10 dB. Its internal LFO makes it very
+sensitive, so this was investigated:
+
+- With the dense solver, the new code is bit-identical to the original, so the difference comes from the sparse
+  solver.
+- Tightening the pivot threshold of the sparse solver didn't change it, so it isn't the accuracy of the sparse LU.
+- With the Newton tolerance tightened (1e-10 instead of 1e-4) until both converge fully, the sparse and dense
+  solvers give the same result (-237 dB).
+- With the normal tolerance, the sparse solver's result is within -174 dB of that converged result, but the
+  original dense solver's is only within -24 dB.
+
+So on this circuit, the original dense solver stops iterating before it has converged, and the sparse solver's
+result is the accurate one.
+
 Splitting the simulation code into optimizable methods
 ------------------------------------------------------
 

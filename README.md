@@ -81,10 +81,15 @@ What was tested, on macOS (Apple M4 Pro):
 
 - The test suites (`Tests/Circuits`, `Tests/Examples`) pass. CI also runs them on Windows, macOS and Linux.
 - On all of the test circuits, each new code path was compared sample by sample with the code it replaces: the
-  sparse solver with the dense solver (within 1e-9, except the Pro Co Rat at 1.4e-5, within the Newton tolerance),
-  the split code with the single method code (48 of 50 bit-identical, the other 2 within the Newton tolerance), and
+  split code with the single method code (48 of 50 bit-identical, the other 2 within the Newton tolerance), and
   solutions from the helper process with solutions solved in the process (bit-identical). With the new default of
   32 Newton iterations, results differ from the old default of 8 where 8 iterations didn't converge.
+- The sparse solver matches the dense solver on short test signals, and with a 10 second guitar recording, the
+  output of the JCM800, Orange Rockerverb and a large amp is the same as the original's (-71 to -88 dB). The MXR
+  Phase 90 differed by -10 to -24 dB, which was the original's error: with the Newton tolerance tightened until
+  both converge fully, the sparse and dense solvers agree (-237 dB), and with the normal tolerance the sparse solver
+  is within -174 dB of that converged result, but the original dense solver only within -24 dB (see
+  [docs/Performance.md](docs/Performance.md#accuracy-compared-to-the-original)).
 - The VST3 plugin passes the VST3 SDK's validator, and was tested in a small VST3 host with a guitar recording
   (timing every block, and recording the output to check it for clicks and dropouts), and by hand in REAPER.
 
