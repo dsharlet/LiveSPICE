@@ -70,3 +70,32 @@ jobs:
         working-directory: LiveSPICEVst
         run: dotnet build -c Release -p:EnableWindowsTargeting=true
 
+  vst3-macos:
+    name: VST3 plugin (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+      - name: Get the VST3 SDK
+        run: git clone --depth 1 --branch v3.8.1_build_84 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+      - name: Build the plugin
+        run: |
+          cmake -S LiveSPICEVst3/Native -B build -DCMAKE_BUILD_TYPE=Release -DVST3_SDK_DIR="$RUNNER_TEMP/vst3sdk"
+          cmake --build build --config Release --parallel
+      - name: Validate the plugin
+        run: |
+          cmake --build build --config Release --target validator --parallel
+          build/bin/Release/validator build/VST3/Release/LiveSPICE.vst3
+      - name: Package the plugin
+        run: ditto -c -k --keepParent build/VST3/Release/LiveSPICE.vst3 LiveSPICE-VST3-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveSPICE-VST3-macOS
+          path: LiveSPICE-VST3-macOS.zip

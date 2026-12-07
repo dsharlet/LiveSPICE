@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The managed part of the cross platform VST3 plugin. The native plugin (../Native) loads this library with the
+    .NET hosting APIs (hostfxr), and calls the functions in NativeExports.cs.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>LiveSPICEVst3.Managed</AssemblyName>
+    <RootNamespace>LiveSPICEVst</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Generates the runtimeconfig.json and deps.json needed to load this library as a component. -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Shared with the Windows plugin. -->
+    <Compile Include="../../LiveSPICEVst/SimulationProcessor.cs" Link="Shared/SimulationProcessor.cs" />
+    <Compile Include="../../LiveSPICEVst/VstProgramParameters.cs" Link="Shared/VstProgramParameters.cs" />
+    <Compile Include="../../LiveSPICEVst/Wrappers/*.cs" Link="Shared/Wrappers/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../Circuit/Circuit.csproj" />
+    <ProjectReference Include="../../ComputerAlgebra/ComputerAlgebra/ComputerAlgebra.csproj" />
+    <ProjectReference Include="../../Util/Util.csproj" />
+    <!-- The helper process that solves circuits, copied next to Circuit.dll. -->
+    <ProjectReference Include="../../SolverHost/SolverHost.csproj" />
+  </ItemGroup>
+
+</Project>
