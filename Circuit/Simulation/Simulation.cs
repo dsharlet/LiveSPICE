@@ -480,7 +480,7 @@ namespace Circuit
                                         LinqExpr absDv = code.ReDeclInit<double>("absDv", Abs(dv));
 
                                         // done &= (|dv| < |v|*epsilon)
-                                        code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(absDv, MultiplyAdd(absV, LinqExpr.Constant(1e-4), LinqExpr.Constant(1e-6)))));
+                                        code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(absDv, MultiplyAdd(absV, LinqExpr.Constant(1e-5), LinqExpr.Constant(1e-6)))));
                                         // Only reuse the Jacobian on the next step if this step stayed in the local basin.
                                         if (useShamanskii)
                                             code.Add(LinqExpr.AndAssign(reuse, LinqExpr.LessThan(absDv, MultiplyAdd(absV, LinqExpr.Constant(0.05), LinqExpr.Constant(0.05)))));
