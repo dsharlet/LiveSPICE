@@ -408,7 +408,7 @@ namespace Circuit
                             LinqExpr v = code[i];
                             LinqExpr dv = code[NewtonIteration.Delta(i)];
                             // done &= (|dv| < |v|*epsilon)
-                            code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(Abs(dv), MultiplyAdd(Abs(v), LinqExpr.Constant(1e-4), LinqExpr.Constant(1e-6)))));
+                            code.Add(LinqExpr.AndAssign(done, LinqExpr.LessThan(Abs(dv), MultiplyAdd(Abs(v), LinqExpr.Constant(1e-5), LinqExpr.Constant(1e-6)))));
                             // v += dv
                             code.Add(LinqExpr.AddAssign(v, dv));
                         }
