@@ -109,8 +109,13 @@ namespace Circuit
             // The steady state analysis (for initial conditions) and the transient analysis are independent, so
             // run the steady state analysis concurrently with the transient analysis.
             ILog log = SteadyState ? new SynchronizedLog(Log) : Log;
+            // Copy lists before starting SolveSteadyState concurrently: SolveTransient calls
+            // system.Solve(dy_dt), which mutates dy_dt in place via PartialSolve.
+            List<Equal> ssMna = SteadyState ? mna.ToList() : null;
+            List<Expression> ssY = SteadyState ? y.ToList() : null;
+            List<Expression> ssDyDt = SteadyState ? dy_dt.ToList() : null;
             Task<List<Arrow>> steadyState = SteadyState
-                ? Task.Run(() => SolveSteadyState(Analysis, mna, y, dy_dt, InitialConditions, log, Cancel), Cancel)
+                ? Task.Run(() => SolveSteadyState(Analysis, ssMna, ssY, ssDyDt, InitialConditions, log, Cancel), Cancel)
                 : Task.FromResult(InitialConditions.ToList());
             try
             {
