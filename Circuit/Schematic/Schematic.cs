@@ -354,6 +354,28 @@ namespace Circuit
         static int MOVEFILE_REPLACE_EXISTING = 1;
         static int MOVEFILE_COPY_ALLOWED = 2;
 
+        // Atomically replace Destination with Source, returns false if that failed.
+        private static bool ReplaceFile(string Source, string Destination)
+        {
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                return MoveFileEx(Source, Destination, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING);
+
+            // On other platforms, File.Replace/File.Move are implemented with rename(2), which
+            // atomically replaces the destination on the same volume.
+            try
+            {
+                if (System.IO.File.Exists(Destination))
+                    System.IO.File.Replace(Source, Destination, null);
+                else
+                    System.IO.File.Move(Source, Destination);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public void Save(string FileName)
         {
             XDocument doc = new XDocument();
@@ -362,11 +384,11 @@ namespace Circuit
             // VST plugins are watching for changes.
             string temp = FileName + ".temp";
             doc.Save(temp);
-            if (!MoveFileEx(temp, FileName, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING))
+            if (!ReplaceFile(temp, FileName))
             {
-                // If the MoveFileEx call failed, just save it the regular way. This should never
+                // If the move failed, just save it the regular way. This should never
                 // actually work, but we'll get a more descriptive error message if it fails.
-                // The only reasons MoveFileEx can fail either don't apply here (file is on a
+                // The only reasons the move can fail either don't apply here (file is on a
                 // different volume) or reasons that will cause this to fail as well (file can't
                 // be written for some reason).
                 doc.Save(FileName);

@@ -1,260 +1,193 @@
 ﻿using System;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Threading;
-using System.Windows.Forms;
-using Matrix2D = System.Drawing.Drawing2D.Matrix;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
 
 namespace Plotting
 {
     /// <summary>
-    /// A single plot window.
+    /// A single plot, rendered to an SVG file. This has no platform dependencies, so the
+    /// tests can produce plots on any OS.
     /// </summary>
     public class Plot
     {
-        protected SeriesCollection series;
+        protected SeriesCollection series = new SeriesCollection();
         /// <summary>
         /// The series displayed in this plot.
         /// </summary>
         public SeriesCollection Series { get { return series; } }
 
         /// <summary>
-        /// Width of the plot window.
+        /// Size of the plot image.
         /// </summary>
-        public int Width { get { return form.Width; } set { Invoke(() => form.Width = value); } }
-        /// <summary>
-        /// Height of the plot window.
-        /// </summary>
-        public int Height { get { return form.Height; } set { Invoke(() => form.Height = value); } }
+        public int Width { get; set; } = 300;
+        public int Height { get; set; } = 300;
 
-        private double _x0 = -10.0, _x1 = 10.0;
-        private double _y0 = double.NaN, _y1 = double.NaN;
         /// <summary>
-        /// Plot area bounds.
+        /// Plot area bounds. If y0 or y1 is NaN, the y bounds are computed from the data.
         /// </summary>
-        public double x0 { get { return _x0; } set { Invoke(() => { _x0 = value; Invalidate(); }); } }
-        public double y0 { get { return _y0; } set { Invoke(() => { _y0 = value; Invalidate(); }); } }
-        public double x1 { get { return _x1; } set { Invoke(() => { _x1 = value; Invalidate(); }); } }
-        public double y1 { get { return _y1; } set { Invoke(() => { _y1 = value; Invalidate(); }); } }
+        public double x0 { get; set; } = -10.0;
+        public double y0 { get; set; } = double.NaN;
+        public double x1 { get; set; } = 10.0;
+        public double y1 { get; set; } = double.NaN;
 
-        private string xlabel = null, ylabel = null;
         /// <summary>
         /// Axis labels.
         /// </summary>
-        public string xLabel { get { return xlabel; } set { Invoke(() => { xlabel = value; Invalidate(); }); } }
-        public string yLabel { get { return ylabel; } set { Invoke(() => { ylabel = value; Invalidate(); }); } }
+        public string xLabel { get; set; }
+        public string yLabel { get; set; }
 
-        string title = null;
         /// <summary>
-        /// Title of the plot window.
+        /// Title of the plot.
         /// </summary>
-        public string Title { get { return title; } set { Invoke(() => { form.Text = title = value; Invalidate(); }); } }
+        public string Title { get; set; }
 
-        private bool showLegend = true;
         /// <summary>
         /// Show or hide the legend.
         /// </summary>
-        public bool ShowLegend { get { return showLegend; } set { Invoke(() => { showLegend = value; Invalidate(); }); } }
+        public bool ShowLegend { get; set; } = true;
 
-        protected Thread thread;
-        protected Form form = new Form();
-        protected bool shown = false;
-        private void Invoke(Action action)
+        private const double FontSize = 12.0;
+        // Rough average glyph width for a sans-serif font, used to lay out text without measuring it.
+        private static double TextWidth(string s, double size) { return (s ?? "").Length * size * 0.55; }
+
+        private static string F(double x) { return x.ToString("0.##", CultureInfo.InvariantCulture); }
+        private static string Escape(string s)
         {
-            while (!shown)
-                Thread.Sleep(0);
-            form.Invoke((Delegate)action);
+            return (s ?? "").Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
         }
 
-        public Plot()
-        {
-            series = new SeriesCollection();
-            series.ItemAdded += (o, e) => Invalidate();
-            series.ItemRemoved += (o, e) => Invalidate();
-
-            form = new Form()
-            {
-                Text = "Plot",
-                Width = 300,
-                Height = 300,
-            };
-            form.Paint += Plot_Paint;
-            form.SizeChanged += Plot_SizeChanged;
-            form.Shown += (o, e) => shown = true;
-            form.KeyDown += (o, e) => { if (e.KeyCode == Keys.Escape) form.Close(); };
-
-            thread = new Thread(() => Application.Run(form));
-            thread.Start();
-        }
-
+        /// <summary>
+        /// Write the plot to an SVG file. If the file name has a different extension, it is replaced with .svg.
+        /// </summary>
         public void Save(string Filename)
         {
-            Rectangle bounds = new Rectangle(0, 0, Width, Height);
-            Bitmap bitmap = new Bitmap(Width, Height);
-            Invoke(() => form.DrawToBitmap(bitmap, bounds));
-            bitmap.Save(Filename);
+            if (!string.Equals(Path.GetExtension(Filename), ".svg", StringComparison.OrdinalIgnoreCase))
+                Filename = Path.ChangeExtension(Filename, ".svg");
+            File.WriteAllText(Filename, ToSvg());
         }
 
-        private RectangleF PaintTitle(Graphics G, RectangleF Area)
+        /// <summary>
+        /// Render the plot to an SVG document.
+        /// </summary>
+        public string ToSvg()
         {
-            if (title == null)
-                return Area;
+            StringBuilder svg = new StringBuilder();
+            svg.AppendFormat(CultureInfo.InvariantCulture,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\" font-family=\"sans-serif\" font-size=\"{2}\">\n",
+                Width, Height, F(FontSize));
+            svg.AppendFormat("<rect width=\"{0}\" height=\"{1}\" fill=\"white\"/>\n", Width, Height);
 
-            Font font = new Font(form.Font.FontFamily, form.Font.Size * 1.5f, FontStyle.Bold);
+            // Plot area, shrunk by the title, labels and legend.
+            double left = 10, top = 10, right = Width - 10, bottom = Height - 10;
 
-            // Draw title.
-            SizeF sz = G.MeasureString(title, font);
-            G.DrawString(title, font, Brushes.Black, new PointF(Area.Left + (Area.Width - sz.Width) / 2, Area.Top));
-            Area.Y += sz.Height + 10.0f;
-            Area.Height -= sz.Height + 10.0f;
-
-            return Area;
-        }
-
-        private RectangleF PaintAxisLabels(Graphics G, RectangleF Area)
-        {
-            Font font = new Font(form.Font.FontFamily, form.Font.Size * 1.25f);
-
-            // Draw axis labels.
-            if (xlabel != null)
+            if (Title != null)
             {
-                SizeF sz = G.MeasureString(xlabel, font);
-                G.DrawString(xlabel, font, Brushes.Black, new PointF(Area.Left + (Area.Width - sz.Width) / 2, Area.Bottom - sz.Height - 5.0f));
-                Area.Height -= sz.Height + 10.0f;
-            }
-            if (ylabel != null)
-            {
-                SizeF sz = G.MeasureString(ylabel, font);
-                G.TranslateTransform(Area.Left + 5.0f, Area.Top + (Area.Height + sz.Width) / 2.0f);
-                G.RotateTransform(-90.0f);
-                G.DrawString(ylabel, font, Brushes.Black, new PointF(0.0f, 0.0f));
-                G.ResetTransform();
-
-                Area.X += sz.Height + 10.0f;
-                Area.Width -= sz.Height + 10.0f;
+                double size = FontSize * 1.5;
+                svg.AppendFormat("<text x=\"{0}\" y=\"{1}\" font-size=\"{2}\" font-weight=\"bold\" text-anchor=\"middle\">{3}</text>\n",
+                    F((left + right) / 2), F(top + size), F(size), Escape(Title));
+                top += size + 10;
             }
 
-            Area.X += 30.0f;
-            Area.Width -= 30.0f;
-            Area.Height -= 20.0f;
-
-            return Area;
-        }
-
-        private RectangleF PaintLegend(Graphics G, RectangleF Area)
-        {
-            if (!showLegend)
-                return Area;
-
-            Font font = form.Font;
-
-            // Draw legend.
-            float legendWidth = 0.0f;
-            series.ForEach(i =>
+            double labelSize = FontSize * 1.25;
+            if (xLabel != null)
             {
-                SizeF sz = G.MeasureString(i.Name, font);
-                legendWidth = Math.Max(legendWidth, sz.Width);
-            });
-
-            float legendY = Area.Top;
-            series.ForEach(i =>
+                svg.AppendFormat("<text x=\"{0}\" y=\"{1}\" font-size=\"{2}\" text-anchor=\"middle\">{3}</text>\n",
+                    F((left + right) / 2), F(bottom - 5), F(labelSize), Escape(xLabel));
+                bottom -= labelSize + 10;
+            }
+            if (yLabel != null)
             {
-                PointF lx = new PointF(Area.Right - legendWidth, legendY);
-                SizeF sz = G.MeasureString(i.Name, font);
-                G.DrawString(i.Name, font, Brushes.Black, lx);
+                double cx = left + labelSize, cy = (top + bottom) / 2;
+                svg.AppendFormat("<text x=\"{0}\" y=\"{1}\" font-size=\"{2}\" text-anchor=\"middle\" transform=\"rotate(-90 {0} {1})\">{3}</text>\n",
+                    F(cx), F(cy), F(labelSize), Escape(yLabel));
+                left += labelSize + 10;
+            }
+            // Room for the tick labels.
+            left += 40;
+            bottom -= 20;
 
-                PointF[] points = new PointF[]
+            List<Series> all = series.ToList();
+            if (ShowLegend && all.Count > 0)
+            {
+                double legendWidth = all.Max(i => TextWidth(i.Name, FontSize));
+                double y = top;
+                foreach (Series i in all)
                 {
-                    new PointF(lx.X - 25.0f, legendY + sz.Height / 2.0f),
-                    new PointF(lx.X - 5.0f, legendY + sz.Height / 2.0f),
-                };
-                G.DrawLines(i.Pen, points);
-                legendY += sz.Height;
-            });
-
-            Area.Width -= legendWidth + 30.0f;
-
-            return Area;
-        }
-
-        private void Plot_Paint(object sender, PaintEventArgs e)
-        {
-            if (series.Count == 0)
-                return;
-
-            Graphics G = e.Graphics;
-            G.SmoothingMode = SmoothingMode.AntiAlias;
-            G.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-
-            Pen axis = Pens.Black;
-            Pen grid = Pens.LightGray;
-            Font font = form.Font;
-
-            // Compute plot area.
-            RectangleF area = e.ClipRectangle;
-            area.Inflate(-10.0f, -10.0f);
-
-            area = PaintTitle(G, area);
-            area = PaintAxisLabels(G, area);
-            area = PaintLegend(G, area);
-
-            // Draw background.
-            G.FillRectangle(Brushes.White, area);
-            G.DrawRectangle(Pens.Gray, area.Left, area.Top, area.Width, area.Height);
-
-            // Compute plot bounds.
-            PointF x0, x1;
-            double y0 = _y0, y1 = _y1;
-            if (double.IsNaN(y0) || double.IsNaN(y1))
-                series.AutoBounds(_x0, _x1, out y0, out y1);
-            x0 = new PointF((float)_x0, (float)y0);
-            x1 = new PointF((float)_x1, (float)y1);
-
-            Matrix2D T = new Matrix2D(
-                area,
-                new PointF[] { new PointF(x0.X, x1.Y), new PointF(x1.X, x1.Y), new PointF(x0.X, x0.Y) });
-            T.Invert();
-
-            // Draw axes.
-            double dx = Partition((x1.X - x0.X) / (Width / 80));
-            for (double x = x0.X - x0.X % dx; x <= x1.X; x += dx)
-            {
-                PointF tx = Tx(T, new PointF((float)x, 0.0f));
-                string s = x.ToString("G3");
-                SizeF sz = G.MeasureString(s, font);
-                G.DrawString(s, font, Brushes.Black, new PointF(tx.X - sz.Width / 2, area.Bottom + 3.0f));
-                G.DrawLine(grid, new PointF(tx.X, area.Top), new PointF(tx.X, area.Bottom));
+                    double lx = right - legendWidth;
+                    svg.AppendFormat("<line x1=\"{0}\" y1=\"{2}\" x2=\"{1}\" y2=\"{2}\" stroke=\"{3}\"/>\n",
+                        F(lx - 25), F(lx - 5), F(y + FontSize / 2), i.Color);
+                    svg.AppendFormat("<text x=\"{0}\" y=\"{1}\">{2}</text>\n", F(lx), F(y + FontSize), Escape(i.Name));
+                    y += FontSize * 1.3;
+                }
+                right -= legendWidth + 30;
             }
 
-            double dy = Partition((x1.Y - x0.Y) / (Height / 50));
-            for (double y = x0.Y - x0.Y % dy; y <= x1.Y; y += dy)
+            svg.AppendFormat("<rect x=\"{0}\" y=\"{1}\" width=\"{2}\" height=\"{3}\" fill=\"white\" stroke=\"gray\"/>\n",
+                F(left), F(top), F(right - left), F(bottom - top));
+
+            if (all.Count > 0)
             {
-                PointF tx = Tx(T, new PointF(0.0f, (float)y));
-                string s = y.ToString("G3");
-                SizeF sz = G.MeasureString(s, font);
-                G.DrawString(s, font, Brushes.Black, new PointF(area.Left - sz.Width, tx.Y - sz.Height / 2));
-                G.DrawLine(grid, new PointF(area.Left, tx.Y), new PointF(area.Right, tx.Y));
+                double py0 = y0, py1 = y1;
+                if (double.IsNaN(py0) || double.IsNaN(py1))
+                    series.AutoBounds(x0, x1, out py0, out py1);
+                double px0 = x0, px1 = x1;
+                if (px1 == px0) px1 = px0 + 1;
+                if (py1 == py0) py1 = py0 + 1;
+
+                double Tx(double x) { return left + (x - px0) / (px1 - px0) * (right - left); }
+                double Ty(double y) { return bottom - (y - py0) / (py1 - py0) * (bottom - top); }
+
+                // Grid and tick labels.
+                double dx = Partition((px1 - px0) / Math.Max(1, Width / 80));
+                for (double x = px0 - px0 % dx; x <= px1; x += dx)
+                {
+                    if (x < px0) continue;
+                    double tx = Tx(x);
+                    svg.AppendFormat("<line x1=\"{0}\" y1=\"{1}\" x2=\"{0}\" y2=\"{2}\" stroke=\"lightgray\"/>\n", F(tx), F(top), F(bottom));
+                    svg.AppendFormat("<text x=\"{0}\" y=\"{1}\" text-anchor=\"middle\">{2}</text>\n",
+                        F(tx), F(bottom + FontSize + 3), x.ToString("G3", CultureInfo.InvariantCulture));
+                }
+                double dy = Partition((py1 - py0) / Math.Max(1, Height / 50));
+                for (double y = py0 - py0 % dy; y <= py1; y += dy)
+                {
+                    if (y < py0) continue;
+                    double ty = Ty(y);
+                    svg.AppendFormat("<line x1=\"{0}\" y1=\"{2}\" x2=\"{1}\" y2=\"{2}\" stroke=\"lightgray\"/>\n", F(left), F(right), F(ty));
+                    svg.AppendFormat("<text x=\"{0}\" y=\"{1}\" text-anchor=\"end\">{2}</text>\n",
+                        F(left - 3), F(ty + FontSize / 3), y.ToString("G3", CultureInfo.InvariantCulture));
+                }
+
+                // Axes.
+                if (py0 <= 0 && 0 <= py1)
+                    svg.AppendFormat("<line x1=\"{0}\" y1=\"{2}\" x2=\"{1}\" y2=\"{2}\" stroke=\"black\"/>\n", F(left), F(right), F(Ty(0)));
+                if (px0 <= 0 && 0 <= px1)
+                    svg.AppendFormat("<line x1=\"{0}\" y1=\"{1}\" x2=\"{0}\" y2=\"{2}\" stroke=\"black\"/>\n", F(Tx(0)), F(top), F(bottom));
+
+                // Series, clipped to the plot area.
+                svg.AppendFormat("<clipPath id=\"area\"><rect x=\"{0}\" y=\"{1}\" width=\"{2}\" height=\"{3}\"/></clipPath>\n",
+                    F(left), F(top), F(right - left), F(bottom - top));
+                svg.Append("<g clip-path=\"url(#area)\" fill=\"none\" stroke-width=\"0.5\">\n");
+                foreach (Series i in all)
+                {
+                    foreach (Point[] run in i.Evaluate(px0, px1))
+                    {
+                        if (run.Length < 2)
+                            continue;
+                        svg.AppendFormat("<polyline stroke=\"{0}\" points=\"", i.Color);
+                        foreach (Point p in run)
+                            svg.Append(F(Tx(p.X))).Append(',').Append(F(Ty(p.Y))).Append(' ');
+                        svg.Append("\"/>\n");
+                    }
+                }
+                svg.Append("</g>\n");
             }
 
-            G.DrawLine(axis, Tx(T, new PointF(x0.X, 0.0f)), Tx(T, new PointF(x1.X, 0.0f)));
-            G.DrawLine(axis, Tx(T, new PointF(0.0f, x0.Y)), Tx(T, new PointF(0.0f, x1.Y)));
-            G.DrawRectangle(Pens.Gray, area.Left, area.Top, area.Width, area.Height);
-            G.SetClip(area);
-
-            // Draw series.
-            series.ForEach(i => i.Paint(T, x0.X, x1.X, G));
+            svg.Append("</svg>\n");
+            return svg.ToString();
         }
-
-        private static PointF Tx(Matrix2D T, PointF x)
-        {
-            PointF[] xs = new[] { x };
-            T.TransformPoints(xs);
-            return xs[0];
-        }
-
-        private void Invalidate() { form.Invalidate(); }
-
-        private void Plot_SizeChanged(object sender, EventArgs e) { form.Invalidate(); }
 
         private static double Partition(double P)
         {

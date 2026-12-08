@@ -17,6 +17,8 @@ namespace Tests
         /// <returns>all matching paths</returns>
         public static IEnumerable<string> Glob(string glob)
         {
+            // Accept either separator, so the same patterns work on every OS.
+            glob = glob.Replace('\\', DirSep).Replace('/', DirSep);
             foreach (string path in Glob(PathHead(glob) + DirSep, PathTail(glob)))
                 yield return path;
         }

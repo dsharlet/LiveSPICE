@@ -8,6 +8,8 @@ namespace LiveSPICEVst
         {
         }
 
+        public int NumPositions { get { return Sections[0].NumPositions; } }
+
         public int Position
         {
             get

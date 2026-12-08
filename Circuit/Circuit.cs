@@ -79,6 +79,7 @@ namespace Circuit
         public Analysis Analyze()
         {
             Analysis mna = new Analysis();
+            mna.DeclGroundNodes(Components.OfType<Ground>().SelectMany(g => g.Terminals).Where(j => j.ConnectedTo != null).Select(j => j.ConnectedTo.V));
             mna.PushContext(null, Nodes);
             foreach (Component c in Components)
                 c.Analyze(mna);

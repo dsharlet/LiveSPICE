@@ -37,7 +37,7 @@ namespace LiveSPICE
             set { oversample = Math.Max(1, value); RebuildSolution(); NotifyChanged(nameof(Oversample)); }
         }
 
-        protected int iterations = 8;
+        protected int iterations = 32;
         /// <summary>
         /// Max iterations for numerical algorithms.
         /// </summary>
@@ -62,9 +62,10 @@ namespace LiveSPICE
         private SimulationSchematic Schematic { get { return (SimulationSchematic)schematic.Schematic; } set { schematic.Schematic = value; } }
 
         protected Circuit.Circuit circuit = null;
-        protected Simulation simulation = null;
+        protected CircuitSimulation simulation = null;
 
-        private List<Probe> probes = new List<Probe>();
+        // The probes, replaced (not modified) when probes are added or removed, so the audio thread can use it without locking.
+        private volatile Probe[] probes = new Probe[0];
 
         private object sync = new object();
 
@@ -75,7 +76,16 @@ namespace LiveSPICE
         public ObservableCollection<InputChannel> InputChannels { get { return _inputChannels; } }
         public ObservableCollection<OutputChannel> OutputChannels { get { return _outputChannels; } }
 
-        private Dictionary<ComputerAlgebra.Expression, Channel> inputs = new Dictionary<ComputerAlgebra.Expression, Channel>();
+        // The input channels. This is replaced (not modified) when an input changes, so the audio thread can use it without locking.
+        private volatile Dictionary<ComputerAlgebra.Expression, Channel> inputs = new Dictionary<ComputerAlgebra.Expression, Channel>();
+        private void SetInput(ComputerAlgebra.Expression Input, Channel Channel)
+        {
+            inputs = new Dictionary<ComputerAlgebra.Expression, Channel>(inputs) { [Input] = Channel };
+        }
+
+        // Events from the audio thread, handled by the UI timer so the audio thread doesn't need to wait for anything.
+        private int rebuildRequested = 0;
+        private Exception audioError = null;
 
         // A timer for continuously refreshing controls.
         protected System.Timers.Timer timer;
@@ -218,14 +228,14 @@ namespace LiveSPICE
                         Canvas.SetTop(combo, Canvas.GetTop(tag) - combo.Height / 2 + tag.Height / 2);
 
                         ComputerAlgebra.Expression In = input.In;
-                        inputs[In] = new SignalChannel(0);
+                        SetInput(In, new SignalChannel(0));
 
                         combo.SelectionChanged += (o, e) =>
                         {
                             if (combo.SelectedItem != null)
                             {
                                 ComboBoxItem it = (ComboBoxItem)combo.SelectedItem;
-                                inputs[In] = new InputChannel(((InputChannel)it.Tag).Index);
+                                SetInput(In, new InputChannel(((InputChannel)it.Tag).Index));
                             }
                         };
 
@@ -233,12 +243,12 @@ namespace LiveSPICE
                         {
                             try
                             {
-                                inputs[In] = new SignalChannel(ComputerAlgebra.Expression.Parse(combo.Text));
+                                SetInput(In, new SignalChannel(ComputerAlgebra.Expression.Parse(combo.Text)));
                             }
                             catch (Exception)
                             {
                                 // If there is an error in the expression, zero out the signal.
-                                inputs[In] = new SignalChannel(0);
+                                SetInput(In, new SignalChannel(0));
                             }
                         }));
 
@@ -256,16 +266,22 @@ namespace LiveSPICE
                 for (int i = 0; i < Outputs.Length; ++i)
                 {
                     OutputChannel c = new OutputChannel(i) { Name = Outputs[i].Name, Signal = speakers };
-                    c.PropertyChanged += (o, e) => { if (e.PropertyName == "Signal") RebuildSolution(); };
+                    c.PropertyChanged += (o, e) => { if (e.PropertyName == "Signal") UpdateInputOutput(); };
                     OutputChannels.Add(c);
                 }
 
+
+                // Create the simulation, it is built in the background when the window is shown.
+                var sim = new CircuitSimulation(circuit, Log);
+                sim.Progress += (o, p) => Dispatcher.InvokeAsync(() => OnBuildProgress(p));
+                sim.BuildFailed += (o, ex) => Dispatcher.InvokeAsync(() => OnBuildFailed(ex));
 
                 // Begin audio processing.
                 if (Inputs.Any() || Outputs.Any())
                     stream = Device.Open(ProcessSamples, Inputs, Outputs);
                 else
                     stream = new NullStream(ProcessSamples);
+                simulation = sim;
 
                 ContentRendered += (o, e) => RebuildSolution();
 
@@ -286,68 +302,56 @@ namespace LiveSPICE
             }
         }
 
-        private void RebuildSolution()
+        // Copy the current settings of the window to the simulation.
+        private void UpdateSimulationSettings()
         {
-            lock (sync)
-            {
-                simulation = null;
-                ProgressDialog.RunAsync(this, "Building circuit solution...", () =>
-                {
-                    try
-                    {
-                        ComputerAlgebra.Expression h = (ComputerAlgebra.Expression)1 / (stream.SampleRate * Oversample);
-                        TransientSolution solution = Circuit.TransientSolution.Solve(circuit.Analyze(), h, Log);
+            simulation.Oversample = Oversample;
+            simulation.Iterations = Iterations;
+            simulation.SampleRate = stream.SampleRate;
+            simulation.Input = inputs.Keys.ToArray();
+            simulation.Output = probes.Select(i => i.V).Concat(OutputChannels.Select(i => i.Signal)).Distinct().ToArray();
+        }
 
-                        simulation = new Simulation(solution)
-                        {
-                            Log = Log,
-                            Input = inputs.Keys.ToArray(),
-                            Output = probes.Select(i => i.V).Concat(OutputChannels.Select(i => i.Signal)).ToArray(),
-                            Oversample = Oversample,
-                            Iterations = Iterations,
-                        };
-                    }
-                    catch (Exception Ex)
-                    {
-                        Log.WriteException(Ex);
-                    }
-                });
+        // Rebuild the simulation from scratch.
+        private void RebuildSolution() { UpdateSimulation(true); }
+
+        // Rebuild the simulation in the background. The current simulation keeps running until the new one is ready.
+        private void UpdateSimulation(bool Reset)
+        {
+            if (simulation == null)
+                return;
+            UpdateSimulationSettings();
+            simulation.Update(Reset);
+        }
+
+        // Recompile the simulation for changed inputs or outputs, keeping its state.
+        private void UpdateInputOutput()
+        {
+            if (simulation == null)
+                return;
+            UpdateSimulationSettings();
+            simulation.UpdateInputOutput();
+        }
+
+        private void OnBuildProgress(BuildProgress Progress)
+        {
+            if (Progress.Stage == BuildStage.Done && !simulation.IsBuilding)
+            {
+                statusBuildProgress.Visibility = Visibility.Collapsed;
+                statusBuild.Text = "Ready";
+            }
+            else
+            {
+                statusBuildProgress.Visibility = Visibility.Visible;
+                statusBuildProgress.Value = Progress.Progress;
+                statusBuild.Text = Progress.Message + "...";
             }
         }
 
-        private int clock = -1;
-        private int update = 0;
-        private TaskScheduler scheduler = new RedundantTaskScheduler(1);
-        private void UpdateSimulation(bool Rebuild)
+        private void OnBuildFailed(Exception Ex)
         {
-            int id = Interlocked.Increment(ref update);
-            new Task(() =>
-            {
-                ComputerAlgebra.Expression h = (ComputerAlgebra.Expression)1 / (stream.SampleRate * Oversample);
-                TransientSolution s = Circuit.TransientSolution.Solve(circuit.Analyze(), h, Rebuild ? (ILog)Log : new NullLog());
-                lock (sync)
-                {
-                    if (id > clock)
-                    {
-                        if (Rebuild)
-                        {
-                            simulation = new Simulation(s)
-                            {
-                                Log = Log,
-                                Input = inputs.Keys.ToArray(),
-                                Output = probes.Select(i => i.V).Concat(OutputChannels.Select(i => i.Signal)).ToArray(),
-                                Oversample = Oversample,
-                                Iterations = Iterations,
-                            };
-                        }
-                        else
-                        {
-                            simulation.Solution = s;
-                            clock = id;
-                        }
-                    }
-                }
-            }).Start(scheduler);
+            statusBuildProgress.Visibility = Visibility.Collapsed;
+            statusBuild.Text = "Failed to build simulation: " + Ex.Message;
         }
 
         private void ProcessSamples(int Count, Audio.SampleBuffer[] In, Audio.SampleBuffer[] Out, double Rate)
@@ -364,14 +368,9 @@ namespace LiveSPICE
             }
 
             // Run the simulation.
-            lock (sync)
-            {
-                if (simulation != null)
-                    RunSimulation(Count, In, Out, Rate);
-                else
-                    foreach (Audio.SampleBuffer i in Out)
-                        i.Clear();
-            }
+            if (simulation == null || !RunSimulation(Count, In, Out, Rate))
+                foreach (Audio.SampleBuffer i in Out)
+                    i.Clear();
 
             // Apply output gain.
             for (int i = 0; i < Out.Length; ++i)
@@ -385,61 +384,104 @@ namespace LiveSPICE
             Scope.Signals.TickClock(Count, Rate);
         }
 
-        // These lists only ever grow, but they should never contain more than 10s of items.
-        readonly List<double[]> inputBuffers = new List<double[]>();
-        readonly List<double[]> outputBuffers = new List<double[]>();
-        private void RunSimulation(int Count, Audio.SampleBuffer[] In, Audio.SampleBuffer[] Out, double Rate)
+        // State used only by the audio thread. The functions giving the simulation its buffers are created once,
+        // to avoid allocating in the audio thread.
+        readonly Dictionary<ComputerAlgebra.Expression, double[]> outputBuffers = new Dictionary<ComputerAlgebra.Expression, double[]>();
+        private double[] zeros = new double[0];
+        private int runCount;
+        private Audio.SampleBuffer[] runIn;
+        private double runT0, runDt;
+        private Func<ComputerAlgebra.Expression, double[]> inputBuffer, outputBuffer;
+        private double[] InputBuffer(ComputerAlgebra.Expression e)
+        {
+            if (inputs.TryGetValue(e, out Channel i))
+            {
+                if (i is InputChannel input)
+                    return runIn[input.Index].Samples;
+                else if (i is SignalChannel channel)
+                    return channel.Buffer(runCount, runT0, runDt);
+            }
+            Array.Clear(zeros, 0, runCount);
+            return zeros;
+        }
+        private double[] OutputBuffer(ComputerAlgebra.Expression e)
+        {
+            if (!outputBuffers.TryGetValue(e, out double[] buffer) || buffer.Length < runCount)
+                outputBuffers[e] = buffer = new double[runCount];
+            return buffer;
+        }
+        // Returns false if the simulation did not produce any samples.
+        private bool RunSimulation(int Count, Audio.SampleBuffer[] In, Audio.SampleBuffer[] Out, double Rate)
         {
             try
             {
-                // If the sample rate changed, we need to kill the simulation and let the foreground rebuild it.
-                if (Rate != (double)simulation.SampleRate)
+                // If the sample rate changed, we need to rebuild the simulation.
+                if (Rate != simulation.SampleRate)
                 {
-                    simulation = null;
-                    Dispatcher.InvokeAsync(() => RebuildSolution());
-                    return;
+                    Volatile.Write(ref rebuildRequested, 1);
+                    return false;
                 }
 
-                inputBuffers.Clear();
-                foreach (Channel i in inputs.Values)
-                {
-                    if (i is InputChannel input)
-                        inputBuffers.Add(In[input.Index].Samples);
-                    else if (i is SignalChannel channel)
-                        inputBuffers.Add(channel.Buffer(Count, simulation.Time, simulation.TimeStep));
-                }
+                Simulation s = simulation.Simulation;
+                if (s == null)
+                    return false;
+                double t0 = s.Time, dt = s.TimeStep;
 
-                outputBuffers.Clear();
-                foreach (Probe i in probes)
-                    outputBuffers.Add(i.AllocBuffer(Count));
+                if (zeros.Length < Count)
+                    zeros = new double[Count];
+
+                // The simulation asks for the buffers of the inputs and outputs it has. These might not be the
+                // inputs and outputs we have right now, if the simulation is being rebuilt.
+                runCount = Count;
+                runIn = In;
+                runT0 = t0;
+                runDt = dt;
+                if (inputBuffer == null)
+                {
+                    inputBuffer = InputBuffer;
+                    outputBuffer = OutputBuffer;
+                }
+                bool ran = simulation.Run(Count, inputBuffer, outputBuffer);
+                if (!ran)
+                    return false;
+
+                // Copy the results to the outputs and probes.
                 for (int i = 0; i < Out.Length; ++i)
-                    outputBuffers.Add(Out[i].Samples);
-
-                // Process the samples!
-                simulation.Run(Count, inputBuffers, outputBuffers);
+                {
+                    if (outputBuffers.TryGetValue(OutputChannels[i].Signal, out double[] buffer))
+                        Array.Copy(buffer, Out[i].Samples, Count);
+                    else
+                        Out[i].Clear();
+                }
 
                 // Show the samples on the oscilloscope.
                 long clock = Scope.Signals.Clock;
                 foreach (Probe i in probes)
+                {
+                    double[] probe = i.AllocBuffer(Count);
+                    if (outputBuffers.TryGetValue(i.V, out double[] buffer))
+                        Array.Copy(buffer, probe, Count);
+                    else
+                        Array.Clear(probe, 0, Count);
                     i.Signal.AddSamples(clock, i.Buffer);
+                }
+                return true;
             }
             catch (SimulationDiverged Ex)
             {
                 // If the simulation diverged more than one second ago, reset it and hope it doesn't happen again.
-                Log.WriteLine(MessageType.Error, "Error: " + Ex.Message);
-                simulation = null;
+                simulation.Clear();
+                Volatile.Write(ref audioError, Ex);
                 if ((double)Ex.At > Rate)
-                    Dispatcher.InvokeAsync(() => RebuildSolution());
-                foreach (Audio.SampleBuffer i in Out)
-                    i.Clear();
+                    Volatile.Write(ref rebuildRequested, 1);
+                return false;
             }
             catch (Exception Ex)
             {
                 // If there was a more serious error, kill the simulation so the user can fix it.
-                Log.WriteException(Ex);
-                simulation = null;
-                foreach (Audio.SampleBuffer i in Out)
-                    i.Clear();
+                simulation.Clear();
+                Volatile.Write(ref audioError, Ex);
+                return false;
             }
         }
 
@@ -456,11 +498,8 @@ namespace LiveSPICE
                 Scope.Signals.Add(probe.Signal);
                 Scope.SelectedSignal = probe.Signal;
                 lock (sync)
-                {
-                    probes.Add(probe);
-                    if (simulation != null)
-                        simulation.Output = probes.Select(i => i.V).Concat(OutputChannels.Select(i => i.Signal)).ToArray();
-                }
+                    probes = probes.Concat(new[] { probe }).ToArray();
+                UpdateInputOutput();
             }
         }
 
@@ -471,11 +510,8 @@ namespace LiveSPICE
                 Probe probe = (Probe)((Symbol)e.Element).Component;
                 Scope.Signals.Remove(probe.Signal);
                 lock (sync)
-                {
-                    probes.Remove(probe);
-                    if (simulation != null)
-                        simulation.Output = probes.Select(i => i.V).Concat(OutputChannels.Select(i => i.Signal)).ToArray();
-                }
+                    probes = probes.Where(i => i != probe).ToArray();
+                UpdateInputOutput();
             }
         }
 
@@ -522,6 +558,15 @@ namespace LiveSPICE
         {
             Dispatcher.InvokeAsync(() =>
             {
+                // Handle events from the audio thread.
+                Exception error = Interlocked.Exchange(ref audioError, null);
+                if (error is SimulationDiverged)
+                    Log.WriteLine(MessageType.Error, "Error: " + error.Message);
+                else if (error != null)
+                    Log.WriteException(error);
+                if (Interlocked.Exchange(ref rebuildRequested, 0) != 0)
+                    RebuildSolution();
+
                 // TODO: Figure out how to calculate the processing speed to set statusSampleRate.Text.
                 foreach (Channel i in InputChannels)
                     i.SignalStatus = MapSignalToBrush(i.SignalLevel);

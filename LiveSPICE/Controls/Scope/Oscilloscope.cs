@@ -107,10 +107,15 @@ namespace LiveSPICE
                 return;
             }
 
-            Signal stats = SelectedSignal;
+            // Work with copies of the signals, so the audio thread adding samples isn't blocked while we draw.
+            List<Signal> signals = Signals.Select(Snapshot).ToList();
+            foreach (Signal i in snapshots.Keys.Except(Signals).ToList())
+                snapshots.Remove(i);
+
+            Signal stats = SelectedSignal != null ? Snapshot(SelectedSignal) : null;
             Signal stabilize = stats;
             if (stabilize == null)
-                stabilize = Signals.First();
+                stabilize = signals.First();
 
             double sampleRate = Signals.SampleRate;
 
@@ -258,6 +263,16 @@ namespace LiveSPICE
 
         // Keep this here to avoid generating garbage for the GC.
         readonly List<Point> points = new List<Point>();
+        // Copies of the signals being drawn, reused between frames.
+        private readonly Dictionary<Signal, Signal> snapshots = new Dictionary<Signal, Signal>();
+        private Signal Snapshot(Signal S)
+        {
+            if (!snapshots.TryGetValue(S, out Signal copy))
+                snapshots[S] = copy = Signal.CreateCopyTarget();
+            S.CopyTo(copy);
+            return copy;
+        }
+
         protected void DrawSignal(DrawingContext DC, Rect Bounds, Signal S, int shift)
         {
             shift += S.Count;

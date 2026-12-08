@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Linq;
 
 namespace Plotting
@@ -20,20 +19,20 @@ namespace Plotting
     public class SeriesCollection : ICollection<Series>, IEnumerable<Series>
     {
         protected List<Series> x = new List<Series>();
-        protected List<Color> colors = new List<Color>()
+        protected List<string> colors = new List<string>()
         {
-            Color.Red,
-            Color.Blue,
-            Color.Green,
-            Color.DarkRed,
-            Color.DarkGreen,
-            Color.DarkBlue,
+            "red",
+            "blue",
+            "green",
+            "darkred",
+            "darkgreen",
+            "darkblue",
         };
 
         /// <summary>
         /// Default colors used for series if none is specified.
         /// </summary>
-        public IList<Color> Colors { get { return colors; } }
+        public IList<string> Colors { get { return colors; } }
 
         /// <summary>
         /// Get the series at the specified index.
@@ -56,27 +55,27 @@ namespace Plotting
                 int N = 0;
 
                 // Compute the mean.
-                float mean = 0.0f;
+                double mean = 0.0;
                 x.ForEach(i =>
                 {
-                    List<PointF[]> xy = i.Evaluate(x0, x1);
+                    List<Point[]> xy = i.Evaluate(x0, x1);
                     mean += xy.Sum(j => j.Sum(k => k.Y));
                     N += xy.Sum(j => j.Count());
                 });
                 mean /= N;
 
                 // Compute standard deviation.
-                float stddev = 0.0f;
-                float max = 0.0f;
+                double stddev = 0.0;
+                double max = 0.0;
                 //series.ForEach(i => stddev = Math.Max(stddev, i.Evaluate(_x0, _x1).Max(j => j.Max(k => Math.Abs(mean - k.Y))) * 1.25 + 1e-6));
                 x.ForEach(i =>
                 {
-                    List<PointF[]> xy = i.Evaluate(x0, x1);
+                    List<Point[]> xy = i.Evaluate(x0, x1);
                     stddev += xy.Sum(j => j.Sum(k => (mean - k.Y) * (mean - k.Y)));
                     max = xy.Max(j => j.Max(k => Math.Abs(mean - k.Y)), max);
                 });
-                stddev = (float)Math.Sqrt(stddev / N) * 4.0f;
-                float y = Math.Min(stddev, max) * 1.25f + 1e-6f;
+                stddev = Math.Sqrt(stddev / N) * 4.0;
+                double y = Math.Min(stddev, max) * 1.25 + 1e-6;
 
                 y0 = mean - y;
                 y1 = mean + y;
@@ -115,8 +114,8 @@ namespace Plotting
             lock (x)
             {
 
-                if (item.Pen == Pens.Transparent)
-                    item.Pen = new Pen(colors.ArgMin(j => x.Count(k => k.Pen != null && k.Pen.Color == j)), 0.5f);
+                if (item.Color == null)
+                    item.Color = colors.ArgMin(j => x.Count(k => k.Color == j));
                 x.Add(item);
             }
             OnItemAdded(new SeriesEventArgs(item));
