@@ -23,6 +23,60 @@ namespace Circuit
         private Dictionary<Expression, Expression> kcl = new Dictionary<Expression, Expression>();
         private List<Arrow> initialConditions = new List<Arrow>();
 
+        // Capacitor voltages chosen as state variables, as a graph between nodes (a "normal tree").
+        // A capacitor closing a loop of capacitors gets no voltage unknown of its own: its voltage is
+        // the sum of the capacitor voltages around the loop, so the states stay independent.
+        private readonly Dictionary<Expression, List<(Expression To, Expression V, int Sign)>> capacitorTree = new Dictionary<Expression, List<(Expression, Expression, int)>>();
+        private readonly HashSet<Expression> groundNodes = new HashSet<Expression>();
+        private static readonly Expression GroundVertex = Variable.New("_ground");
+
+        /// <summary>Declare node voltages known to be 0 V, so capacitor loops through them are found.</summary>
+        public void DeclGroundNodes(IEnumerable<Expression> V) { foreach (Expression i in V) groundNodes.Add(i); }
+
+        private Expression CapacitorVertex(Expression V) { return V is Constant || groundNodes.Contains(V) ? GroundVertex : V; }
+
+        /// <summary>
+        /// Find a path of capacitors from node a to node b. Returns the capacitor voltages along it with
+        /// signs, such that a - b = sum(Sign * V), or null if there is no such path.
+        /// </summary>
+        public List<(Expression V, int Sign)> FindCapacitorPath(Expression a, Expression b)
+        {
+            a = CapacitorVertex(a); b = CapacitorVertex(b);
+            if (a.Equals(b)) return new List<(Expression, int)>();
+            var from = new Dictionary<Expression, (Expression Prev, Expression V, int Sign)>() { { a, (null, null, 0) } };
+            var queue = new Queue<Expression>(); queue.Enqueue(a);
+            while (queue.Count > 0)
+            {
+                Expression n = queue.Dequeue();
+                if (!capacitorTree.TryGetValue(n, out var edges)) continue;
+                foreach (var (to, v, sign) in edges)
+                {
+                    if (from.ContainsKey(to)) continue;
+                    from[to] = (n, v, sign);
+                    if (to.Equals(b))
+                    {
+                        var path = new List<(Expression, int)>();
+                        for (Expression k = b; !k.Equals(a); k = from[k].Prev)
+                            path.Add((from[k].V, from[k].Sign));
+                        return path;
+                    }
+                    queue.Enqueue(to);
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Record a capacitor voltage V = a - b as a state variable between nodes a and b.</summary>
+        public void AddCapacitorBranch(Expression a, Expression b, Expression V)
+        {
+            a = CapacitorVertex(a); b = CapacitorVertex(b);
+            if (!capacitorTree.TryGetValue(a, out var ea)) capacitorTree[a] = ea = new List<(Expression, Expression, int)>();
+            if (!capacitorTree.TryGetValue(b, out var eb)) capacitorTree[b] = eb = new List<(Expression, Expression, int)>();
+            // Walking from a to b crosses V in its direction (a - b = V); from b to a, against it.
+            ea.Add((b, V, 1));
+            eb.Add((a, V, -1));
+        }
+
         // Describes the analysis of a subcircuit.
         protected class Circuit
         {

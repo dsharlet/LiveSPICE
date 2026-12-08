@@ -169,3 +169,6 @@ pip-log.txt
 
 # Mac crap
 .DS_Store
+
+# Test plots
+Tests/Plots/

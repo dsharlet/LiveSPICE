@@ -56,6 +56,10 @@
                     <ComboBoxItem>64</ComboBoxItem>
                 </ComboBox>
             </StackPanel>            
+            <DockPanel x:Name="BuildStatus" DockPanel.Dock="Bottom" Margin="5,2" Visibility="Collapsed">
+                <ProgressBar x:Name="BuildProgressBar" DockPanel.Dock="Left" Width="80" Height="8" Minimum="0" Maximum="1" Margin="0,0,6,0" />
+                <TextBlock x:Name="BuildStatusText" Foreground="White" FontSize="10" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            </DockPanel>
             <local:SimulationInterface DataContext="{Binding SimulationProcessor}" />
         </DockPanel>
     </Grid>

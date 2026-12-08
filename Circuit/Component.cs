@@ -225,6 +225,26 @@ namespace Circuit
                 && On.SequenceEqual(d.Arguments);
         }
 
+        private static readonly HermiteLutFunction LinExpm1Lut = CreateLinExpm1Lut();
+        internal static HermiteLutFunction LinExpm1Function { get { return LinExpm1Lut; } }
+
+        private static HermiteLutFunction CreateLinExpm1Lut()
+        {
+            const double LinExpKnee = 50.0;
+            const double xMin = -40.0;
+            double expKnee = Math.Exp(LinExpKnee);
+            double kneeIntercept = expKnee - expKnee * LinExpKnee - 1.0;
+
+            Func<double, double> val = x =>
+                x < LinExpKnee ? Math.Exp(x) - 1.0 : expKnee * x + kneeIntercept;
+            Func<double, double> deriv = x =>
+                x < LinExpKnee ? Math.Exp(x) : expKnee;
+
+            return HermiteLutFunction.New(
+                "LinExpm1",
+                new CubicHermiteLut(xMin, LinExpKnee, 2048, val, deriv, -1.0, 0.0));
+        }
+
         /// <summary>
         /// Similar to e^x - 1, but uses a linear extension of e^x for large x. Useful for p-n junction
         /// i-V relationships to avoid numerical problems for large x.
@@ -233,13 +253,7 @@ namespace Circuit
         /// <returns></returns>
         public static Expression LinExpm1(Expression x)
         {
-            const double LinExpKnee = 50.0;
-            // TODO: Do a proper e^x - 1. Right now this still helps with stability, just
-            // because the computer algebra simplifications don't cross Call.If, which is
-            // lame.
-            double expKnee = Math.Exp(LinExpKnee);
-            double kneeIntercept = expKnee - expKnee * LinExpKnee - 1.0;
-            return Call.If(x < LinExpKnee, Call.Exp(x) - 1, expKnee * x + kneeIntercept);
+            return Call.New(LinExpm1Lut, x);
         }
 
         /// <summary>

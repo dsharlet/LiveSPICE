@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Util;
 
 namespace Circuit
@@ -63,10 +65,24 @@ namespace Circuit
         /// <param name="Analysis">Analysis from the circuit to solve.</param>
         /// <param name="TimeStep">Discretization timestep.</param>
         /// <param name="Log">Where to send output.</param>
+        /// <param name="Cancel">Checked between the steps of the solve, throws OperationCanceledException if cancelled.</param>
+        /// <param name="Progress">Receives progress updates, may be null.</param>
+        /// <param name="SteadyState">If false, skip the steady state analysis used to find initial conditions.
+        /// The initial conditions are only used to start a new simulation, so this can be skipped when the solution
+        /// is used to update a running simulation (see Simulation.UpdateSolution).</param>
         /// <returns>TransientSolution describing the solution of the circuit.</returns>
-        public static TransientSolution Solve(Analysis Analysis, Expression TimeStep, IEnumerable<Arrow> InitialConditions, ILog Log)
+        public static TransientSolution Solve(
+            Analysis Analysis,
+            Expression TimeStep,
+            IEnumerable<Arrow> InitialConditions,
+            ILog Log,
+            CancellationToken Cancel,
+            IProgress<BuildProgress> Progress = null,
+            bool SteadyState = true)
         {
             Expression h = TimeStep;
+            Cancel.ThrowIfCancellationRequested();
+            Progress?.Report(new BuildProgress(BuildStage.SteadyState, 0, "Preparing system of equations"));
 
             Log.WriteLine(MessageType.Info, "Building solution for h={0}", TimeStep.ToString());
 
@@ -90,6 +106,41 @@ namespace Circuit
             List<Expression> dy_dt = y.Where(i => mna.Any(j => j.DependsOn(D(i, t)))).Select(i => D(i, t)).ToList();
             Log.WriteLine(MessageType.Verbose, "Differential unknowns: {0}", String.Join(", ", dy_dt));
 
+            // The steady state analysis (for initial conditions) and the transient analysis are independent, so
+            // run the steady state analysis concurrently with the transient analysis.
+            ILog log = SteadyState ? new SynchronizedLog(Log) : Log;
+            // Copy lists before starting SolveSteadyState concurrently: SolveTransient calls
+            // system.Solve(dy_dt), which mutates dy_dt in place via PartialSolve.
+            List<Equal> ssMna = SteadyState ? mna.ToList() : null;
+            List<Expression> ssY = SteadyState ? y.ToList() : null;
+            List<Expression> ssDyDt = SteadyState ? dy_dt.ToList() : null;
+            Task<List<Arrow>> steadyState = SteadyState
+                ? Task.Run(() => SolveSteadyState(Analysis, ssMna, ssY, ssDyDt, InitialConditions, log, Cancel), Cancel)
+                : Task.FromResult(InitialConditions.ToList());
+            try
+            {
+                List<SolutionSet> solutions = SolveTransient(Analysis, h, mna, y, dy_dt, log, Cancel, Progress);
+
+                if (!steadyState.IsCompleted)
+                    Progress?.Report(new BuildProgress(BuildStage.Transient, 1, "Waiting for steady state analysis"));
+                List<Arrow> initial = steadyState.GetAwaiter().GetResult();
+
+                return new TransientSolution(
+                    h,
+                    solutions,
+                    initial);
+            }
+            catch (Exception)
+            {
+                // Don't leave an unobserved exception in the steady state task.
+                steadyState.ContinueWith(i => i.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
+        }
+
+        // Find the steady state solution of the system, for initial conditions.
+        private static List<Arrow> SolveSteadyState(Analysis Analysis, List<Equal> mna, List<Expression> y, List<Expression> dy_dt, IEnumerable<Arrow> InitialConditions, ILog Log, CancellationToken Cancel)
+        {
             // Find steady state solution for initial conditions.
             List<Arrow> initial = InitialConditions.ToList();
             Log.WriteLine(MessageType.Info, "Performing steady state analysis...");
@@ -104,15 +155,25 @@ namespace Circuit
                 // Evaluate variables at t=0.
                 .OfType<Equal>(), y.Select(j => j.Substitute(t, 0)));
 
-            // Solve partitions independently.
+            // Solve partitions independently (linearly reduce each partition before NSolve).
             foreach (SystemOfEquations i in dc.Partition())
             {
+                Cancel.ThrowIfCancellationRequested();
                 LogExpressions(Log, MessageType.Verbose, "Steady state system for partition:", i.Select(j => Equal.New(j, 0)));
                 try
                 {
-                    List<Arrow> part = i.Equations.Select(j => Equal.New(j, 0)).NSolve(i.Unknowns.Select(j => Arrow.New(j, 0)));
-                    initial.AddRange(part);
-                    LogExpressions(Log, MessageType.Verbose, "Initial conditions:", part); 
+                    i.RowReduce();
+                    List<Arrow> linearDc = i.Solve();
+                    List<Arrow> solvedDc = new List<Arrow>(linearDc.Count + i.Unknowns.Count());
+                    if (i.Unknowns.Any())
+                    {
+                        List<Arrow> nl = i.Equations.Select(j => Equal.New(j, 0)).NSolve(i.Unknowns.Select(j => Arrow.New(j, 0)));
+                        solvedDc.AddRange(nl);
+                    }
+                    foreach (Arrow a in linearDc)
+                        solvedDc.Add(Arrow.New(a.Left, a.Right.Evaluate(solvedDc)));
+                    initial.AddRange(solvedDc);
+                    LogExpressions(Log, MessageType.Verbose, "Initial conditions:", solvedDc);
                 }
                 catch (Exception)
                 {
@@ -120,7 +181,15 @@ namespace Circuit
                 }
             }
 
+            return initial;
+        }
+
+        // Solve the discretized system for transient simulation.
+        private static List<SolutionSet> SolveTransient(Analysis Analysis, Expression h, List<Equal> mna, List<Expression> y, List<Expression> dy_dt, ILog Log, CancellationToken Cancel, IProgress<BuildProgress> Progress)
+        {
             // Transient analysis of the system.
+            Cancel.ThrowIfCancellationRequested();
+            Progress?.Report(new BuildProgress(BuildStage.Transient, 0, "Performing transient analysis"));
             Log.WriteLine(MessageType.Info, "Performing transient analysis...");
 
             SystemOfEquations system = new SystemOfEquations(mna.Substitute(SinglePoleSwitch.ExcludeOpen).OfType<Equal>(), dy_dt.Concat(y));
@@ -144,8 +213,15 @@ namespace Circuit
             List<SolutionSet> solutions = new List<SolutionSet>();
 
             // Partition the system into independent systems of equations.
+            // Note that Partition reuses the systems it returns, so it must be enumerated lazily.
+            int totalUnknowns = system.Unknowns.Count(), solvedUnknowns = 0;
             foreach (SystemOfEquations F in system.Partition())
             {
+                Cancel.ThrowIfCancellationRequested();
+                int unknowns = F.Unknowns.Count();
+                Progress?.Report(new BuildProgress(BuildStage.Transient, 0.1 + 0.9 * solvedUnknowns / Math.Max(totalUnknowns, 1),
+                    string.Format("Solving a system of {0} unknowns ({1}/{2} solved)", unknowns, solvedUnknowns, totalUnknowns)));
+                solvedUnknowns += unknowns;
                 Log.WriteLine(MessageType.Verbose, "Partition unknowns: {0}", String.Join(", ", F.Unknowns));
                 // Find linear solutions for y. Linear systems should be completely solved here.
                 F.RowReduce();
@@ -164,10 +240,16 @@ namespace Circuit
                     List<Expression> dy = F.Unknowns.Select(i => NewtonIteration.Delta(i)).ToList();
 
                     // Compute JxF*dy + F(y0) == 0.
-                    SystemOfEquations nonlinear = new SystemOfEquations(
-                        F.Select(i => i.Gradient(F.Unknowns).Select(j => new KeyValuePair<Expression, Expression>(NewtonIteration.Delta(j.Key), j.Value))
-                            .Append(new KeyValuePair<Expression, Expression>(1, i))),
-                        dy);
+                    // The gradients of the equations are independent and can be expensive, compute them in parallel.
+                    List<LinearCombination> Fi = F.ToList();
+                    List<Expression> Fy = F.Unknowns.ToList();
+                    var rows = new List<KeyValuePair<Expression, Expression>>[Fi.Count];
+                    Parallel.For(0, Fi.Count, new ParallelOptions() { CancellationToken = Cancel }, k =>
+                    {
+                        rows[k] = Fi[k].Gradient(Fy).Select(j => new KeyValuePair<Expression, Expression>(NewtonIteration.Delta(j.Key), j.Value))
+                            .Append(new KeyValuePair<Expression, Expression>(1, Fi[k])).ToList();
+                    });
+                    SystemOfEquations nonlinear = new SystemOfEquations(rows, dy);
 
                     // ly is the subset of y that can be found linearly.
                     List<Expression> ly = dy.Where(j => !nonlinear.Any(i => i[j].DependsOn(NewtonIteration.DeltaOf(j)))).ToList();
@@ -179,7 +261,6 @@ namespace Circuit
 
                     // Initial guess for y[t] = y[t - h].
                     IEnumerable<Arrow> guess = F.Unknowns.Select(i => Arrow.New(i, i.Substitute(t, t - h))).ToList();
-                    guess = Factor(guess);
 
                     // Newton system equations.
                     IEnumerable<LinearCombination> equations = nonlinear.Equations.Buffer();
@@ -198,11 +279,9 @@ namespace Circuit
             // Solutions from `Solve` might depend on previous solutions, so we need to make sure to emit the solutions in the order that satisifies such dependencies.
             solutions.Reverse();
 
-            return new TransientSolution(
-                h,
-                solutions,
-                initial);
+            return solutions;
         }
+        public static TransientSolution Solve(Analysis Analysis, Expression TimeStep, IEnumerable<Arrow> InitialConditions, ILog Log) { return Solve(Analysis, TimeStep, InitialConditions, Log, CancellationToken.None); }
         public static TransientSolution Solve(Analysis Analysis, Expression TimeStep, ILog Log) { return Solve(Analysis, TimeStep, new Arrow[] { }, Log); }
         public static TransientSolution Solve(Analysis Analysis, Expression TimeStep) { return Solve(Analysis, TimeStep, new Arrow[] { }, new NullLog()); }
 
@@ -230,6 +309,15 @@ namespace Circuit
                 Log.WriteLines(Type, List.Select(i => "  " + i));
                 Log.WriteLine(Type, "");
             }
+        }
+
+        // Serializes writes to a log, for logging from multiple threads.
+        private class SynchronizedLog : ILog
+        {
+            private readonly ILog log;
+            public SynchronizedLog(ILog Log) { log = Log; }
+            public void WriteLine(MessageType Type, string Text, params object[] Format) { lock (log) log.WriteLine(Type, Text, Format); }
+            public void WriteLines(MessageType Type, IEnumerable<string> Lines) { lock (log) log.WriteLines(Type, Lines); }
         }
 
         private static void LogExpressions(ILog Log, MessageType Type, string Title, IEnumerable<Expression> Expressions)

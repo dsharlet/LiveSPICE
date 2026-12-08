@@ -33,8 +33,6 @@ namespace LiveSPICEVst
                     sampleRate = value;
 
                     needRebuild = true;
-
-                    delayUpdateSamples = (int)(sampleRate * .1);
                 }
             }
         }
@@ -69,15 +67,28 @@ namespace LiveSPICEVst
 
         double sampleRate;
         int oversample = 2;
-        int iterations = 8;
+        int iterations = 32;
 
         Circuit.Circuit circuit = null;
-        Simulation simulation = null;
+        CircuitSimulation simulation = null;
         bool needUpdate = false;
         bool needRebuild = false;
-        int updateSamplesElapsed = 0;
-        int delayUpdateSamples = 0;
         Exception simulationUpdateException = null;
+
+        /// <summary>
+        /// The most recent progress of building the simulation.
+        /// </summary>
+        public BuildProgress BuildProgress { get; private set; } = new BuildProgress(BuildStage.Done, 1, "No circuit");
+
+        /// <summary>
+        /// True while the simulation is being built in the background.
+        /// </summary>
+        public bool IsBuilding { get { return simulation != null && simulation.IsBuilding; } }
+
+        /// <summary>
+        /// Raised (on a background thread) when BuildProgress changes.
+        /// </summary>
+        public event EventHandler<BuildProgress> BuildProgressChanged;
 
         public SimulationProcessor()
         {
@@ -104,12 +115,15 @@ namespace LiveSPICEVst
             Schematic = null;
             SchematicPath = "";
             circuit = null;
+            simulation = null;
             InteractiveComponents.Clear();
+            components = new IComponentWrapper[0];
         }
 
         void SetCircuit(Circuit.Circuit circuit)
         {
             this.circuit = circuit;
+            simulation = null;
 
             InteractiveComponents.Clear();
 
@@ -174,6 +188,37 @@ namespace LiveSPICEVst
                 }
             }
 
+            Expression inputExpression = circuit.Components.OfType<Input>().Select(i => i.In).SingleOrDefault();
+            if (inputExpression == null)
+            {
+                simulationUpdateException = new NotSupportedException("Circuit has no inputs.");
+                return;
+            }
+
+            // Output is voltage drop across the speakers
+            Expression outputExpression = 0;
+            foreach (Speaker speaker in circuit.Components.OfType<Speaker>())
+                outputExpression += speaker.Out;
+            if (outputExpression.EqualsZero())
+            {
+                simulationUpdateException = new NotSupportedException("Circuit has no speaker outputs.");
+                return;
+            }
+
+            var sim = new CircuitSimulation(circuit, new NullLog())
+            {
+                Input = new[] { inputExpression },
+                Output = new[] { outputExpression },
+            };
+            sim.Progress += (o, p) =>
+            {
+                BuildProgress = p;
+                BuildProgressChanged?.Invoke(this, p);
+            };
+            sim.BuildFailed += (o, ex) => simulationUpdateException = ex;
+            components = InteractiveComponents.ToArray();
+            simulation = sim;
+
             needRebuild = true;
         }
 
@@ -195,140 +240,101 @@ namespace LiveSPICEVst
                 throw toThrow;
             }
 
-            if (simulation == null)
-            {
-                if (needRebuild)
-                {
-                    if (circuit != null)
-                    {
-                        UpdateSimulation(needRebuild);
-
-                        needRebuild = false;
-                    }
-                }
-            }
-
-            if ((circuit == null) || (simulation == null))
+            CircuitSimulation sim = simulation;
+            if (sim == null)
             {
                 audioInputs[0].CopyTo(audioOutputs[0], 0);
+                return;
             }
-            else
+
+            // The audio thread uses an array of the components, which is replaced (not modified) when the circuit
+            // changes, so it doesn't see the collection being modified by another thread.
+            foreach (var component in components)
             {
-                lock (sync)
+                if (component.NeedUpdate)
                 {
-                    foreach (var component in InteractiveComponents)
-                    {
-                        if (component.NeedUpdate)
-                        {
-                            needUpdate = true;
+                    needUpdate = true;
+                    component.NeedUpdate = false;
+                }
 
-                            component.NeedUpdate = false;
-
-                            updateSamplesElapsed = 0;
-                        }
-
-                        if (component.NeedRebuild)
-                        {
-                            needRebuild = true;
-
-                            component.NeedRebuild = false;
-                        }
-                    }
-
-                    if (needUpdate || needRebuild)
-                    {
-                        // Delay updates until user input settles
-                        if (needRebuild || (updateSamplesElapsed > delayUpdateSamples))
-                        {
-                            UpdateSimulation(needRebuild);
-
-                            needRebuild = false;
-                            needUpdate = false;
-                        }
-                        else
-                        {
-                            updateSamplesElapsed += numSamples;
-                        }
-                    }
-
-                    simulation.Run(numSamples, audioInputs, audioOutputs);
+                if (component.NeedRebuild)
+                {
+                    needRebuild = true;
+                    component.NeedRebuild = false;
                 }
             }
+
+            // Request a rebuild in the background. The current simulation keeps running until the new one
+            // is ready, and requests made while a build is running are combined into one build.
+            if (needUpdate || needRebuild)
+            {
+                RequestBuild(sim, needRebuild);
+
+                needRebuild = false;
+                needUpdate = false;
+            }
+
+            currentInputs = audioInputs;
+            currentOutputs = audioOutputs;
+            if (inputs == null)
+            {
+                inputs = e => currentInputs[0];
+                outputs = e => currentOutputs[0];
+            }
+            // While the circuit is being prepared, the output is silent (the circuit is only heard once it is ready).
+            if (!sim.Run(numSamples, inputs, outputs))
+                Array.Clear(audioOutputs[0], 0, numSamples);
         }
 
-        int clock = -1;
-        int update = 0;
-        TaskScheduler scheduler = new RedundantTaskScheduler(1);
-        object sync = new object();
+        // Build requests from the audio thread. The audio thread only sets these fields and queues a worker if
+        // there isn't one already, it never waits. Only one worker runs at a time, and it always uses the latest
+        // settings, so requests can't be applied out of order (like a build for an old sample rate finishing last).
+        const int RequestUpdate = 1, RequestReset = 2;
+        int pendingRequests = 0;
+        int requestWorkerQueued = 0;
+        double requestedSampleRate;
+        int requestedOversample, requestedIterations;
+        CircuitSimulation requestedSimulation;
 
-        /// <summary>
-        /// Update the simulation asynchronously
-        /// </summary>
-        /// <param name="rebuild">Whether a full simulation rebuild is required</param>
-        void UpdateSimulation(bool rebuild)
+        void RequestBuild(CircuitSimulation sim, bool reset)
         {
-            int id = Interlocked.Increment(ref update);
-            new Task(() =>
-            {
-                try
-                {
-                    Analysis analysis = circuit.Analyze();
-                    TransientSolution ts = TransientSolution.Solve(analysis, (Real)1 / (sampleRate * oversample));
-
-                    lock (sync)
-                    {
-                        if (id > clock)
-                        {
-                            if (rebuild)
-                            {
-                                Expression inputExpression = circuit.Components.OfType<Input>().Select(i => i.In).SingleOrDefault();
-
-                                if (inputExpression == null)
-                                {
-                                    simulationUpdateException = new NotSupportedException("Circuit has no inputs.");
-                                }
-                                else
-                                {
-                                    IEnumerable<Speaker> speakers = circuit.Components.OfType<Speaker>();
-
-                                    Expression outputExpression = 0;
-
-                                    // Output is voltage drop across the speakers
-                                    foreach (Speaker speaker in speakers)
-                                    {
-                                        outputExpression += speaker.Out;
-                                    }
-
-                                    if (outputExpression.EqualsZero())
-                                    {
-                                        simulationUpdateException = new NotSupportedException("Circuit has no speaker outputs.");
-                                    }
-                                    else
-                                    {
-                                        simulation = new Simulation(ts)
-                                        {
-                                            Oversample = oversample,
-                                            Iterations = iterations,
-                                            Input = new[] { inputExpression },
-                                            Output = new[] { outputExpression }
-                                        };
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                simulation.Solution = ts;
-                                clock = id;
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    simulationUpdateException = ex;
-                }
-
-            }).Start(scheduler);
+            requestedSampleRate = sampleRate;
+            requestedOversample = oversample;
+            requestedIterations = iterations;
+            Volatile.Write(ref requestedSimulation, sim);
+            Interlocked.Or(ref pendingRequests, reset ? RequestUpdate | RequestReset : RequestUpdate);
+            if (Interlocked.Exchange(ref requestWorkerQueued, 1) == 0)
+                ThreadPool.UnsafeQueueUserWorkItem(_ => RequestWorker(), null);
         }
+
+        void RequestWorker()
+        {
+            while (true)
+            {
+                int requests = Interlocked.Exchange(ref pendingRequests, 0);
+                if (requests == 0)
+                {
+                    // Nothing left to do. Check again after clearing the queued flag, in case a request was made
+                    // just before it was cleared (that request didn't queue a worker).
+                    Volatile.Write(ref requestWorkerQueued, 0);
+                    if (Volatile.Read(ref pendingRequests) == 0 || Interlocked.Exchange(ref requestWorkerQueued, 1) != 0)
+                        return;
+                    continue;
+                }
+
+                CircuitSimulation sim = Volatile.Read(ref requestedSimulation);
+                sim.SampleRate = requestedSampleRate;
+                sim.Oversample = requestedOversample;
+                sim.Iterations = requestedIterations;
+                // This only queues the build, it doesn't wait for it.
+                sim.Update((requests & RequestReset) != 0);
+            }
+        }
+
+        volatile IComponentWrapper[] components = new IComponentWrapper[0];
+
+        // Buffers for the current call to RunSimulation, used by the cached delegates below to avoid allocating.
+        double[][] currentInputs, currentOutputs;
+        Func<Expression, double[]> inputs, outputs;
     }
 }

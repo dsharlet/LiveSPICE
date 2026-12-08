@@ -1,17 +1,16 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Linq;
-using Matrix2D = System.Drawing.Drawing2D.Matrix;
 
 namespace Plotting
 {
-    public enum PointStyle
+    /// <summary>
+    /// A point in plot coordinates.
+    /// </summary>
+    public struct Point
     {
-        None,
-        Square,
-        Circle,
-        Cross,
+        public double X, Y;
+        public Point(double X, double Y) { this.X = X; this.Y = Y; }
     }
 
     /// <summary>
@@ -22,33 +21,24 @@ namespace Plotting
         private string name = "y[x]";
         public string Name { get { return name; } set { name = value; } }
 
-        private Pen pen = null;
-        public Pen Pen { get { return pen != null ? pen : Pens.Transparent; } set { pen = value; } }
+        /// <summary>
+        /// SVG color of this series. If null, the collection assigns one.
+        /// </summary>
+        public string Color { get; set; }
 
-        protected PointStyle pointStyle = PointStyle.Square;
-        public PointStyle PointStyle { get { return pointStyle; } set { pointStyle = value; } }
+        /// <summary>
+        /// Evaluate the series in the range [x0, x1]. Each array is one connected run of points.
+        /// </summary>
+        public abstract List<Point[]> Evaluate(double x0, double x1);
 
-        public abstract List<PointF[]> Evaluate(double x0, double x1);
-
-        public void Paint(Matrix2D T, double x0, double x1, Graphics G)
-        {
-            Pen pen = Pen;
-            List<PointF[]> points = Evaluate(x0, x1);
-            foreach (PointF[] i in points)
-            {
-                T.TransformPoints(i);
-                G.DrawLines(pen, i);
-            }
-        }
-
-        protected static float ToFloat(double x)
+        protected static double Clamp(double x)
         {
             if (x > 1e6)
-                return 1e6f;
+                return 1e6;
             else if (x < -1e6)
-                return -1e6f;
+                return -1e6;
             else
-                return (float)x;
+                return x;
         }
     }
 
@@ -60,19 +50,19 @@ namespace Plotting
         protected Func<double, double> f;
         public Function(Func<double, double> f) { this.f = f; }
 
-        public override List<PointF[]> Evaluate(double x0, double x1)
+        public override List<Point[]> Evaluate(double x0, double x1)
         {
             int N = 2048;
 
-            List<PointF[]> points = new List<PointF[]>();
+            List<Point[]> points = new List<Point[]>();
 
-            List<PointF> run = new List<PointF>();
+            List<Point> run = new List<Point>();
             for (int i = 0; i <= N; ++i)
             {
                 double x = ((x1 - x0) * i) / N + x0;
-                float fx = ToFloat(f(x));
+                double fx = Clamp(f(x));
 
-                if (double.IsNaN(fx) || float.IsInfinity(fx))
+                if (double.IsNaN(fx) || double.IsInfinity(fx))
                 {
                     if (run.Count > 1)
                         points.Add(run.ToArray());
@@ -80,7 +70,7 @@ namespace Plotting
                 }
                 else
                 {
-                    run.Add(new PointF((float)x, fx));
+                    run.Add(new Point(x, fx));
                 }
             }
             if (run.Count > 1)
@@ -95,15 +85,15 @@ namespace Plotting
     /// </summary>
     public class Scatter : Series
     {
-        protected PointF[] points;
+        protected Point[] points;
         public Scatter(KeyValuePair<double, double>[] Points)
         {
-            points = Points.Select(i => new PointF((float)i.Key, ToFloat(i.Value))).ToArray();
+            points = Points.Select(i => new Point(i.Key, Clamp(i.Value))).ToArray();
         }
 
-        public override List<PointF[]> Evaluate(double x0, double x1)
+        public override List<Point[]> Evaluate(double x0, double x1)
         {
-            return new List<PointF[]>() { points.ToArray() };
+            return new List<Point[]>() { points.ToArray() };
         }
     }
 }

@@ -192,7 +192,11 @@
                 </ItemsPanelTemplate>
             </StatusBar.ItemsPanel>
             <StatusBarItem>
-                <TextBlock>Ready</TextBlock>
+                <StackPanel Orientation="Horizontal">
+                    <ProgressBar Name="statusBuildProgress" Width="120" Height="12" Margin="0, 0, 6, 0"
+                                 Minimum="0" Maximum="1" Visibility="Collapsed" />
+                    <TextBlock Name="statusBuild">Ready</TextBlock>
+                </StackPanel>
             </StatusBarItem>
             <StatusBarItem Grid.Column="1">
                 <StackPanel Orientation="Horizontal">

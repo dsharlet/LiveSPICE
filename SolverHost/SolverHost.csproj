@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Helper process that solves circuits for LiveSPICE (see Circuit/Simulation/SolverProcess.cs), so the memory
+    allocated by the solver doesn't cause garbage collection pauses in the process running the simulation.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>LiveSPICE.SolverHost</AssemblyName>
+    <RootNamespace>LiveSPICE.SolverHost</RootNamespace>
+    <Nullable>disable</Nullable>
+    <!-- Run with whatever (newer) runtime is installed, e.g. the .NET 8 runtime the VST3 plugin uses. -->
+    <RollForward>LatestMajor</RollForward>
+    <!-- Launched with "dotnet exec", an apphost isn't needed. -->
+    <UseAppHost>false</UseAppHost>
+    <!-- Always framework-dependent, so applications that reference it can be published for a runtime identifier. -->
+    <SelfContained>false</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Circuit/Circuit.csproj" />
+    <ProjectReference Include="../ComputerAlgebra/ComputerAlgebra/ComputerAlgebra.csproj" />
+    <ProjectReference Include="../Util/Util.csproj" />
+  </ItemGroup>
+
+</Project>

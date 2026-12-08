@@ -8,7 +8,7 @@ env:
 
 jobs:
   test:
-    name: Test
+    name: Test (Windows)
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -32,8 +32,70 @@ jobs:
       - name: Run circuit tests
         shell: pwsh
         working-directory: Tests
-        run: dotnet run -c Release --framework net6.0-windows test "Circuits\*.schx"
+        run: dotnet run -c Release test "Circuits/*.schx"
       - name: Run examples
         shell: pwsh
         working-directory: Tests
-        run: dotnet run -c Release --framework net6.0-windows test "Examples\*.schx"
+        run: dotnet run -c Release test "Examples/*.schx"
+
+  test-cross-platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+      - name: Run circuit tests
+        working-directory: Tests
+        run: dotnet run -c Release test "Circuits/*.schx"
+      - name: Run examples
+        working-directory: Tests
+        run: dotnet run -c Release test "Examples/*.schx"
+      # The UI projects only run on Windows for now, but they should still compile everywhere, so changes to the
+      # shared code can be checked on any platform.
+      - name: Check LiveSPICE compiles
+        working-directory: LiveSPICE
+        run: dotnet build -c Release -p:EnableWindowsTargeting=true
+      - name: Check LiveSPICEVst compiles
+        working-directory: LiveSPICEVst
+        run: dotnet build -c Release -p:EnableWindowsTargeting=true
+
+  vst3-macos:
+    name: VST3 plugin (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+      - name: Get the VST3 SDK
+        run: git clone --depth 1 --branch v3.8.1_build_84 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+      - name: Build the plugin
+        run: |
+          cmake -S LiveSPICEVst3/Native -B build -DCMAKE_BUILD_TYPE=Release -DVST3_SDK_DIR="$RUNNER_TEMP/vst3sdk"
+          cmake --build build --config Release --parallel
+      - name: Validate the plugin
+        run: |
+          cmake --build build --config Release --target validator --parallel
+          build/bin/Release/validator build/VST3/Release/LiveSPICE.vst3
+      - name: Package the plugin
+        run: ditto -c -k --norsrc --noextattr --noqtn --keepParent build/VST3/Release/LiveSPICE.vst3 LiveSPICE-VST3-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveSPICE-VST3-macOS
+          path: LiveSPICE-VST3-macOS.zip

@@ -145,8 +145,9 @@ namespace Circuit
                     ik = -(ip + ig);
                     break;
                 case TriodeModel.Koren:
-                    Expression E1 = Ln1Exp(Kp * (1.0 / Mu + Vgk * Binary.Power(Kvb + Vpk * Vpk, -0.5))) * Vpk / Kp;
-                    ip = Mna.AddUnknownEqualTo(Call.If(E1 > 0, 2d * (E1 ^ Ex) / Kg, 0));
+                    Expression w = Kp * (1.0 / Mu + Vgk * Binary.Power(Kvb + Vpk * Vpk, -0.5));
+                    var spFn = GetKorenSoftplusPowLut(Ex);
+                    ip = Mna.AddUnknownEqualTo(Call.If(Vpk > 0, (2d / Kg) * Binary.Power(Vpk / Kp, Ex) * Call.New(spFn, w), 0));
 
                     var vg = (Real)Vg;
                     var knee = (Real)Kn;
@@ -160,10 +161,10 @@ namespace Circuit
                     ik = -(ip + ig);
                     break;
                 case TriodeModel.DempwolfZolzer:
-                    Expression exg = Cg * Vgk;
-                    ig = Call.If(exg > -50, Gg * Binary.Power(Ln1Exp(exg) / Cg, Xi), 0) + Ig0;
-                    Expression exk = C * ((Vpk / Mu) + Vgk);
-                    ik = Call.If(exk > -50, -G * Binary.Power(Ln1Exp(exk) / C, Gamma), 0);
+                    var igFn = GetDempwolfGridLut(Gg, Cg, Xi, (double)Ig0);
+                    var ikFn = GetDempwolfCathodeLut(G, C, Gamma);
+                    ig = Call.New(igFn, Vgk);
+                    ik = Call.New(ikFn, (Vpk / Mu) + Vgk);
                     ip = -(ik + ig);
                     break;
                 default:
@@ -205,6 +206,123 @@ namespace Circuit
         private static Expression Ln1Exp(Expression x)
         {
             return Call.If(x > 50, x, Call.Ln(1 + Call.Exp(x)));
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>> lutCache =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<HermiteLutFunction>>();
+
+        internal static HermiteLutFunction GetOrBuildLut(string key, Func<HermiteLutFunction> factory)
+        {
+            if (lutCache.TryGetValue(key, out var weak) && weak.TryGetTarget(out var existing))
+                return existing;
+
+            var created = factory();
+            lutCache[key] = new WeakReference<HermiteLutFunction>(created);
+
+            if (lutCache.Count > 64)
+            {
+                foreach (var kv in lutCache)
+                {
+                    if (!kv.Value.TryGetTarget(out _))
+                        lutCache.TryRemove(kv.Key, out _);
+                }
+            }
+            return created;
+        }
+
+        internal static double Softplus(double x) => x > 50.0 ? x : (x < -50.0 ? 0.0 : Math.Log(1.0 + Math.Exp(x)));
+        internal static double Sigmoid(double x) => x > 50.0 ? 1.0 : (x < -50.0 ? 0.0 : 1.0 / (1.0 + Math.Exp(-x)));
+
+        internal static HermiteLutFunction GetKorenSoftplusPowLut(double ex)
+        {
+            string key = FormattableString.Invariant($"koren_sp_{ex:R}");
+            return GetOrBuildLut(key, () =>
+            {
+                Func<double, double> val = w =>
+                {
+                    if (w <= -50.0) return 0.0;
+                    return Math.Pow(Softplus(w), ex);
+                };
+                Func<double, double> deriv = w =>
+                {
+                    if (w <= -50.0) return 0.0;
+                    return ex * Math.Pow(Softplus(w), ex - 1.0) * Sigmoid(w);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(-50.0, 150.0, 2048, val, deriv, 0.0, 0.0));
+            });
+        }
+
+        /// <summary>
+        /// Get the lookup table function with the given name (as made by the functions here, or Component's LinExpm1,
+        /// or the derivative of one, with "_d" appended), building it if necessary. Used to recreate the functions of a
+        /// solution in another process (see SolutionSerializer). Returns null if the name isn't one of these.
+        /// </summary>
+        internal static HermiteLutFunction ResolveLut(string Name)
+        {
+            bool deriv = Name.EndsWith("_d");
+            string key = deriv ? Name.Substring(0, Name.Length - 2) : Name;
+            HermiteLutFunction f = null;
+            string[] parts = key.Split('_');
+            double P(int i) { return double.Parse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture); }
+            if (key == "LinExpm1")
+                f = Component.LinExpm1Function;
+            else if (key.StartsWith("koren_sp_") && parts.Length == 3)
+                f = GetKorenSoftplusPowLut(P(2));
+            else if (key.StartsWith("dz_ig_") && parts.Length == 6)
+                f = GetDempwolfGridLut(P(2), P(3), P(4), P(5));
+            else if (key.StartsWith("dz_ik_") && parts.Length == 5)
+                f = GetDempwolfCathodeLut(P(2), P(3), P(4));
+            if (f == null || f.Name != key)
+                return null;
+            return deriv ? f.Derivative : f;
+        }
+
+        private static HermiteLutFunction GetDempwolfGridLut(double gg, double cg, double xi, double ig0)
+        {
+            string key = FormattableString.Invariant($"dz_ig_{gg:R}_{cg:R}_{xi:R}_{ig0:R}");
+            return GetOrBuildLut(key, () =>
+            {
+                double xMin = -50.0 / cg;
+                double xMax = 20.0;
+                Func<double, double> val = v =>
+                {
+                    double ex = cg * v;
+                    if (ex <= -50.0) return ig0;
+                    return gg * Math.Pow(Softplus(ex) / cg, xi) + ig0;
+                };
+                Func<double, double> deriv = v =>
+                {
+                    double ex = cg * v;
+                    if (ex <= -50.0) return 0.0;
+                    double sp = Softplus(ex) / cg;
+                    return gg * xi * Math.Pow(sp, xi - 1.0) * Sigmoid(ex);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(xMin, xMax, 2048, val, deriv, ig0, 0.0));
+            });
+        }
+
+        private static HermiteLutFunction GetDempwolfCathodeLut(double g, double c, double gamma)
+        {
+            string key = FormattableString.Invariant($"dz_ik_{g:R}_{c:R}_{gamma:R}");
+            return GetOrBuildLut(key, () =>
+            {
+                double xMin = -50.0 / c;
+                double xMax = 40.0;
+                Func<double, double> val = z =>
+                {
+                    double ex = c * z;
+                    if (ex <= -50.0) return 0.0;
+                    return -g * Math.Pow(Softplus(ex) / c, gamma);
+                };
+                Func<double, double> deriv = z =>
+                {
+                    double ex = c * z;
+                    if (ex <= -50.0) return 0.0;
+                    double sp = Softplus(ex) / c;
+                    return -g * gamma * Math.Pow(sp, gamma - 1.0) * Sigmoid(ex);
+                };
+                return HermiteLutFunction.New(key, new CubicHermiteLut(xMin, xMax, 2048, val, deriv, 0.0, 0.0));
+            });
         }
     }
 

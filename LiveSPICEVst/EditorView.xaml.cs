@@ -27,6 +27,25 @@ namespace LiveSPICEVst
             InitializeComponent();
 
             UpdateSchematic();
+
+            // Show the progress of building the simulation.
+            EventHandler<Circuit.BuildProgress> onProgress = (o, p) => Dispatcher.InvokeAsync(() => ShowBuildProgress(p));
+            Loaded += (o, e) => Plugin.SimulationProcessor.BuildProgressChanged += onProgress;
+            Unloaded += (o, e) => Plugin.SimulationProcessor.BuildProgressChanged -= onProgress;
+        }
+
+        void ShowBuildProgress(Circuit.BuildProgress progress)
+        {
+            if (progress.Stage == Circuit.BuildStage.Done && !Plugin.SimulationProcessor.IsBuilding)
+            {
+                BuildStatus.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                BuildStatus.Visibility = Visibility.Visible;
+                BuildProgressBar.Value = progress.Progress;
+                BuildStatusText.Text = progress.Message;
+            }
         }
 
         public void UpdateSchematic()

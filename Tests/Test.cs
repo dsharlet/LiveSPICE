@@ -173,7 +173,7 @@ namespace Tests
             { Name = i.Key.ToString() }));
 
             System.IO.Directory.CreateDirectory("Plots");
-            p.Save("Plots\\" + Title + ".bmp");
+            p.Save(System.IO.Path.Combine("Plots", Title + ".svg"));
         }
         public void WriteStatistics(string Title, Dictionary<Expression, List<double>> Outputs)
         {
@@ -187,10 +187,10 @@ namespace Tests
                 double min = i.Value.Min();
                 double max = i.Value.Max();
                 double rms = Math.Sqrt(i.Value.Select(v => v * v).Sum()) / i.Value.Count;
-                sb.AppendLine(string.Format(cols, i.Key, mean, min, max, rms));
+                sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, cols, i.Key, mean, min, max, rms));
             }
 
-            string path = "Stats\\" + Title + ".csv";
+            string path = System.IO.Path.Combine("Stats", Title + ".csv");
             System.IO.Directory.CreateDirectory("Stats");
             File.WriteAllText(path, sb.ToString());
         }
